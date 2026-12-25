@@ -66,6 +66,27 @@ class PRCheckTests(unittest.TestCase):
         self.assertEqual(touched, {"app/news.py", "app/old.py", "node_modules/lib/index.js", "gone.py"})
         self.assertEqual(files, 4)
 
+    def test_changed_files_the_screen_does_not_read_are_counted(self):
+        diff = "".join(f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+consent = cookie\n"
+                       for path in (".github/workflows/ci.yml", "web/lib.min.js", "app/view.py"))
+        report = p.pr_check(diff)
+        self.assertEqual([item["examples"] for item in report["touchpoints"]], [["app/view.py:1  consent = cookie"]] * 2)
+        self.assertEqual(report["not_screened"], 2)
+        for text in (p.format_text(report), p.format_markdown(report)):
+            self.assertIn("2 changed file(s) with added lines were not screened", text)
+        self.assertNotIn("not screened", p.format_text(p.pr_check("")))
+
+    def test_examples_show_code_before_documents_and_tests(self):
+        paths = ("CHANGELOG.md", "app/tests/test_view.py", "app/view.py")
+        [concept] = p.pr_check("".join(f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+consent\n" for path in paths))["touchpoints"]
+        self.assertEqual([example.partition(":")[0] for example in concept["examples"]],
+                         ["app/view.py", "CHANGELOG.md", "app/tests/test_view.py"])
+
+    def test_control_characters_in_a_diff_never_reach_the_terminal(self):
+        text = p.format_text(p.pr_check("--- /dev/null\n+++ \"b/a\\033[2J.py\"\n@@ -0,0 +1 @@\n+consent \x1b]0;title\x07\n"))
+        self.assertIn("a [2J.py:1", text)
+        self.assertTrue(all(char == "\n" or char.isprintable() for char in text), text)
+
     def test_touchpoints_without_declarations(self):
         report = p.pr_check(DIFF)
         concepts = {item["concept"]: item for item in report["touchpoints"]}
@@ -88,6 +109,24 @@ class PRCheckTests(unittest.TestCase):
         self.assertEqual(set(concepts), {"personal_data", "special_category", "third_party"})
         self.assertEqual(len(concepts["special_category"]), 1)  # layout words alone are not health data
         self.assertEqual(p.concepts_in("font-weight: 700; height: 10px"), [])
+
+    def test_obvious_services_and_names_are_touchpoints_on_their_own(self):
+        for line, concept in (('localStorage.setItem("visitor", id)', "tracking"), ('sessionStorage["seen"] = 1', "tracking"),
+                              ('navigator.sendBeacon("/collect", body)', "tracking"), ('posthog.capture("signup")', "tracking"),
+                              ("client = OpenAI()", "ai"), ("axios.post(url, body)", "third_party"),
+                              ("stripe.Charge.create(amount=5)", "third_party"), ("httpx.post(url)", "third_party"),
+                              ('boto3.client("ses")', "third_party"), ("mailchimp.lists.add(member)", "marketing"),
+                              ("const phone = req.body.phone", "personal_data"), ("check: a11y", "accessibility")):
+            self.assertIn(concept, p.concepts_in(line), line)
+
+    def test_a_word_with_a_common_technical_meaning_needs_a_person_beside_it(self):
+        for line in ("{children}", "Children.map(children, child => child)", "major, minor = version", "child.kill()",
+                     "def health_check(): pass", "livenessProbe: /health", 'tracking_number = "1Z"', "Closes the tracking issue"):
+            self.assertEqual(p.concepts_in(line), [], line)
+        for line, concept in (("Children under 16 need parental consent", "children"), ("child_account = True", "children"),
+                              ("minor users cannot buy", "children"), ("health_data = row", "special_category"),
+                              ("start tracking visitors", "tracking")):
+            self.assertIn(concept, p.concepts_in(line), line)
 
     def test_plain_text_says_when_no_declarations_were_read(self):
         text = p.format_text(p.pr_check(DIFF))
