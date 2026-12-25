@@ -9,7 +9,8 @@ sentence attributed to the wrong article is reported too. That is:
 - the article cited in brackets right after it ('"…" (Article 17 GDPR)'), and when both are
   there the quotation must be in both;
 - otherwise the one cited after it in the same sentence ('"…" is what Article 17 says'), unless
-  that citation introduces the next quotation;
+  that citation introduces the next quotation; when an article was cited earlier in the same
+  paragraph the quotation must be in both, because '"…", unlike Article 17' reads the same way;
 - otherwise the last article cited in an earlier sentence.
 
 A citation that names its act, after it ("Article 17 GDPR", "Article 5(3) of the ePrivacy
@@ -96,6 +97,8 @@ LINKING = {"of", "the", "in", "under", "eu", "regulation", "directive", "paragra
            "first", "second", "third", "subparagraph"}
 # Words that may stand between an act and its provision: "the GDPR, in Article 17", "the GDPR's Article 17".
 LEADING_TO = {"in", "under", "at", "by", "its", "s", "see"}
+# Before an act and a comma, these set it apart from the citation: "Unlike the GDPR, Article 105 applies".
+CONTRAST = ({"unlike", "besides", "beyond", "than"}, {"contrast to", "addition to", "compared to", "compared with"})
 
 
 class _Act(NamedTuple):
@@ -167,9 +170,21 @@ def _act_before(segment: str, names: dict[str, list[list[str]]]) -> _Act | None:
         return None
     bound = not any(char in ",:)-–—" for char in gap)
     words = [word.lower() for word, _, _ in spans]
-    known = max(((len(sequence), act) for act, sequences in names.items() for sequence in sequences
-                 if words[-len(sequence):] == sequence), key=lambda item: item[0], default=None)
+
+    def contrasted(first: int) -> bool:
+        lead = words[:first - 1] if first and words[first - 1] == "the" else words[:first]
+        return "," in gap and (lead[-1:] and lead[-1] in CONTRAST[0] or " ".join(lead[-2:]) in CONTRAST[1])
+
+    # "GDPR Regulation, Article 6" names the GDPR; "ePrivacy Regulation" is not the ePrivacy Directive.
+    for extra in (0, 1) if spans[-1][0] == "Regulation" and words[-2:-1] == ["gdpr"] else (0,):
+        ending = words[:len(words) - extra]
+        known = max(((len(sequence) + extra, act) for act, sequences in names.items() for sequence in sequences
+                     if ending[-len(sequence):] == sequence), key=lambda item: item[0], default=None)
+        if known:
+            break
     if known:
+        if contrasted(len(words) - known[0]):
+            return None
         start = spans[-known[0]][1]
         # "Regulation (EU) 2016/679 (GDPR), Article 5" names it; "(Article 1 GDPR) Article 5" closed another citation.
         return None if ")" in gap and segment[max(0, start - 1):start] != "(" else _Act(known[1], start, bound)
@@ -180,9 +195,9 @@ def _act_before(segment: str, names: dict[str, list[list[str]]]) -> _Act | None:
     number = words[at + 1:]
     if spans[at][0] not in INSTRUMENTS or number and not any(word in NUMBERING or len(word) == 4 for word in number):
         return None
-    if not number and (not at or not spans[at - 1][0][0].isupper() or words[at - 1] in ("the", "this", "that")):
+    if not number and (not at or spans[at - 1][0].islower() or words[at - 1] in ("the", "this", "that")):
         return None
-    return _Act(UNRECOGNISED, spans[at][1], bound)
+    return None if contrasted(at) else _Act(UNRECOGNISED, spans[at][1], bound)
 
 
 # Words that cite provisions: singular ones cite one, plural ones a list ("Sections 5 and 6").
@@ -192,6 +207,9 @@ CITING = {"article": ("Article", False), "art.": ("Article", False), "art": ("Ar
           "s": ("Section", False), "ss": ("Section", True), "reg": ("Regulation", False), "regs": ("Regulation", True),
           "regulation": ("Regulation", False), "reg.": ("Regulation", False), "regulations": ("Regulation", True),
           "regs.": ("Regulation", True)}
+# Without a full stop these are also ordinary words ("10 s 20 times", "size S 38"), so they cite a
+# provision only of a named act, or when a retained act has sections or regulations.
+BARE = {"s", "ss", "reg", "regs"}
 PUNCTUATION = "(),;:.'\"“”"
 # Marks that may open a citing word in prose or Markdown: "(Article 5)", "**Art. 5**", "[Article 5]".
 LEADING = "([{*_`'\"“‘«„"
@@ -358,7 +376,8 @@ def _attributions(text: str, quotes: list[tuple[int, str]], named: list[_Cited],
         elif after is not None and after.position < next_quote and not broken(end - 1, after.position) and not (
                 next_quote < len(text) and not broken(after.position, next_quote)
                 and (next_cited + 1 == len(named) or named[next_cited + 1].position > next_quote)):
-            result.append([after])
+            earlier = last if last is not None and following - 1 not in bracketed and "\n\n" not in text[last.position:start] else None
+            result.append([earlier, after] if earlier else [after])
         else:
             result.append([last] if last else [])
     return result
@@ -373,6 +392,9 @@ def check(text: str, catalogue: dict[str, dict[str, dict]], names: dict[str, lis
               for source, acts in catalogue.items() for key, item in acts.items()}
     breaks = _breaks(text)
     named = _named(text, _citations(text), breaks, names or {})
+    if not any(key.startswith(("Section ", "Regulation ")) for acts in catalogue.values() for key in acts):
+        named = [item for item in named
+                 if item.act or text[item.position:item.position + 20].lstrip(LEADING).split()[0].lower() not in BARE]
     citations = []
     for key, act in dict.fromkeys((key, item.act) for item in named for key in item.keys):
         if act == UNRECOGNISED:
