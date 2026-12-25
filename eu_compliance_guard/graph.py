@@ -224,6 +224,12 @@ def _rust_graph(files) -> tuple[dict, set, int, int, list]:
         except (ValueError, RecursionError, MemoryError, IndexError):
             skipped += 1
     by_module = {rg.module_path(path): path for path in read}
+    # `#[cfg(test)] mod fixtures;` makes fixtures.rs, and every module below it, test code.
+    tested = {(crate, (*here, name)) for path, (result, _) in read.items()
+              for crate, here in [rg.module_path(path)] for name in result["test_modules"]}
+    for (crate, module), path in by_module.items():
+        if any((crate, module[:size]) in tested for size in range(1, len(module) + 1)):
+            read[path][0].update(items=[], calls=[], uses=[], modules=[])
     nodes: dict[str, m.GraphNode] = {}
     edges: set[tuple[str, str, str, str, int]] = set()
     by_name: dict[str, list[str]] = {}
