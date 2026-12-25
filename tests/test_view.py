@@ -344,7 +344,7 @@ class RunViewTests(unittest.TestCase):
         self.assertNotIn(f"<code>{removed.id}</code>", table)
         report = (self.runs / "run-20261025T000200Z" / "report.md").read_text()
         freshness = report[report.index("Historical claim freshness"):report.index("## Declared scope")]
-        self.assertIn("- Obligation id: obligation&#45;unmapped\n", freshness)
+        self.assertIn("- Obligation id: obligation-unmapped\n", freshness)
 
 
 if __name__ == "__main__":

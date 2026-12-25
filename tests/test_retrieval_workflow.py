@@ -208,9 +208,9 @@ class RetrievalWorkflowTests(unittest.TestCase):
         report = render_report(self.assemble([synthetic_refusal(), result(content=None, failure="timeout")]))
         self.assertIn("## Official-source retrieval attempts", report)
         self.assertIn("Official hosting establishes neither binding status", report)
-        self.assertIn("synthetic&#45;target&#45;not&#45;fetched", report)
+        self.assertIn("synthetic-target-not-fetched", report)
         self.assertNotIn(URL, report)
-        self.assertIn("eur&#45;lex&#46;europa&#46;eu", report)
+        self.assertIn("https&#58;//eur-lex.europa.eu", report)
 
     def test_run_fetches_through_helper_and_retains_candidate_bytes(self):
         output = self.root / "run-fetch"
