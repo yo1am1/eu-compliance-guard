@@ -45,9 +45,10 @@ the band and panel in a live interactive session.
 
 ## Known gaps
 
-- An article over 20,000 characters is cut before the law lock digests it.
-- `seal --check` cannot see a log cut short, or a run replaced under a new id.
-- The bundle validator is looser than run assembly in four rules.
+- `seal --check` sees a log cut short only against the last Git commit, and cannot tell that a run
+  was replaced under a new id.
+- `cite-check` does not read an attribution on its own line below a block quotation.
+- Some data flows are guesses from method names. They are labelled ambiguous.
 - A run compares only against the predecessor it names.
 
 ## Not built

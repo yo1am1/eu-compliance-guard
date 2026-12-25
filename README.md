@@ -3,7 +3,7 @@
 # EU Compliance Guard
 
 [![CI](https://github.com/yo1am1/eu-compliance-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yo1am1/eu-compliance-guard/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/yo1am1/eu-compliance-guard?color=3d5a80)](https://github.com/yo1am1/eu-compliance-guard/releases/latest)
+[![Release](https://img.shields.io/github/v/release/yo1am1/eu-compliance-guard?color=1f3f77)](https://github.com/yo1am1/eu-compliance-guard/releases/latest)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776ab)
 
@@ -16,7 +16,7 @@ the project or the law changes, it says which decisions need another look.
 
 It is for developers and small teams who prepare a review with a lawyer or privacy officer. It
 is a command-line tool and a [Claude Code](https://claude.com/claude-code) plugin, and it works
-offline unless you allow a download of official law text.
+offline unless you ask it to download official law text or the optional search model.
 
 **It never says whether a project complies.** People decide that; the tool keeps the record.
 
@@ -138,7 +138,8 @@ private runs, and the files you name with `--output`.
 - A run's checksums detect accidental change or a partial write, not tampering: anyone who can
   write the private run folder can rewrite a report and its checksums. `seal` adds the run to a
   hash-chained log in the project (`runs.log`). Once that log is committed to Git or signed with
-  an SSH key, `seal --check` detects a later change to a sealed run. It proves nothing against
+  an SSH key, `seal --check` detects a later change to a sealed run, and committed entries cut from the log.
+  Entries never committed can be cut unseen. It proves nothing against
   someone who can rewrite the log and its Git history, or who holds the key.
 - Linux and macOS only, and CI runs the checks on both. The CLI refuses Windows, and the plugin's
   hook and band assume POSIX paths.

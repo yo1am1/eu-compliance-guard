@@ -1,13 +1,8 @@
 # A look at the output
 
-Every image is real output for FitBox, a fictional project. The Claude Code capture was made by
-hand and dates from version 1.1. `make readme-images` generates all the others from the current
-version.
-
-**In Claude Code.** The band above the prompt names the next step and shows progress; the
-side panel lists the top steps, the questions for the owner and open items by area.
-
-![The band and the side panel in Claude Code](images/band-panel.webp)
+Every image is real output for FitBox, a fictional project, generated from the current version by
+`make readme-images`. The band and side panel in Claude Code are described in the
+[plugin guide](plugin.md).
 
 **Review progress, never a score.** Separate meters count recorded review steps, points out
 of 10, with no total and nothing coloured as a pass.
@@ -49,4 +44,4 @@ rewritten together with them. The sealed log can.
 
 **One page for where the review stands.**
 
-![The dashboard: meters, to-do and coverage for the fictional project](images/dashboard.webp)
+![The dashboard: the next step, the meters and the to-do list for the fictional project](images/dashboard.webp)
