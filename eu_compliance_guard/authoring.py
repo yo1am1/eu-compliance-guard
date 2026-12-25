@@ -218,7 +218,7 @@ def _check(path, previous) -> dict:
             if not errors:
                 observations = _observe_selected(declared, fd, name, errors, warnings, files)
     except FileNotFoundError:
-        errors.append({"at": "(file)", "problem": "declarations file or its folder was not found"})
+        errors.append({"at": "(file)", "problem": "declarations file or its folder was not found; `init` creates one, --input names another"})
         return report
     except OSError:
         errors.append({"at": "(file)", "problem": "declarations file could not be opened safely (symlink or permissions)"})

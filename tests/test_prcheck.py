@@ -236,8 +236,8 @@ class PRCheckTests(unittest.TestCase):
             path = Path(folder) / "notes.txt"
             path.write_text("health consent cookie\n")
             # No declarations in that folder: a named --input would have to exist.
-            self.assertEqual(self.cli_in(folder, "pr-check", "--diff", str(path), "--strict"),
-                             (2, "", "eu-compliance-guard: invalid-input: pr check failed\n"))
+            code, out, err = self.cli_in(folder, "pr-check", "--diff", str(path), "--strict")
+            self.assertEqual((code, out, err.splitlines()[0]), (2, "", "eu-compliance-guard: invalid-input: pr check failed"))
 
     def test_combined_merge_diffs_screen_the_lines_the_merge_adds(self):
         # `git show <merge>`: one prefix column per parent; "+" in any column and no "-" is a result line

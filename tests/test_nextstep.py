@@ -177,7 +177,7 @@ class NextStepTests(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with patch("eu_compliance_guard.authoring.state_dir", return_value=empty), redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(main(["next"]), 2)
-        self.assertEqual(err.getvalue(), "eu-compliance-guard: no-run: next step failed\n")
+        self.assertEqual(err.getvalue().splitlines()[0], "eu-compliance-guard: no-run: next step failed")
 
     def test_the_newest_run_is_the_last_completed_not_the_last_named(self):
         named_later = self.run_bundle("run-zzz-first")
@@ -205,7 +205,7 @@ class NextStepTests(unittest.TestCase):
                 with patch("eu_compliance_guard.authoring.state_dir", return_value=older.parent), case, \
                         redirect_stdout(out), redirect_stderr(err):
                     code = main(["next"])
-                self.assertEqual((code, err.getvalue()), (2, "eu-compliance-guard: unsafe-path: next step failed\n"))
+                self.assertEqual((code, err.getvalue().splitlines()[0]), (2, "eu-compliance-guard: unsafe-path: next step failed"))
                 self.assertEqual(out.getvalue(), "")
         # A state directory that does not exist yet still means no run.
         self.assertIsNone(n.latest_run(self.root / "missing"))
