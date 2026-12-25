@@ -1121,9 +1121,10 @@ def run(input_path: str | os.PathLike, output_path: str | os.PathLike, *, fetch_
             try:
                 retrievals = sources.retrieve(requests, **options)
                 # The same consent, host registry and bounds: is a newer consolidated version in force?
-                # Both retrievals share the run's one network time budget.
+                # Both retrievals share the run's one network time and download budget.
                 notes = consolidation.notes(versions, sources.retrieve([item[2] for item in versions], **options,
-                    network_seconds=sources.NETWORK_SECONDS - (time.monotonic() - network_started))) if versions else []
+                    network_seconds=sources.NETWORK_SECONDS - (time.monotonic() - network_started),
+                    download_bytes=sources.MAX_DOWNLOAD_BYTES - sum(item.bytes_read for item in retrievals))) if versions else []
             except sources.RetrievalHelperError:
                 raise RevalidationError("retrieval-failed") from None
             # The network has its own fixed budget; local assembly keeps its cooperative budget.

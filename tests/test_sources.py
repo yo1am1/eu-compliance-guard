@@ -375,6 +375,23 @@ class HangingTransport:
         raise AssertionError("unreachable")
 
 
+class StallingTransport(FakeTransport):
+    """Serves 1000 bytes, then nothing until the helper is stopped."""
+    def __init__(self):
+        super().__init__(responses={(HOST, target_of(URL)): lambda: StallingResponse(body=b"x" * 1000)})
+
+
+class StallingResponse(FakeResponse):
+    def read(self, size):
+        return super().read(size) or time.sleep(60)
+
+
+class DyingTransport(HangingTransport):
+    """The helper ends without an answer, as when the system kills it."""
+    def resolve(self, host):
+        os._exit(1)
+
+
 class StaticTransport(FakeTransport):
     def __init__(self):
         super().__init__(responses={(HOST, target_of(URL)): lambda: FakeResponse(body=PAGE)})
@@ -394,6 +411,17 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual((hung[0].failure, hung[0].content), ("timeout", None))
         import multiprocessing
         self.assertEqual(multiprocessing.active_children(), [])
+
+    def test_bytes_of_a_helper_stopped_while_streaming_count_against_the_download_budget(self):
+        requests = [s.TargetRequest(f"t{index}", URL) for index in range(2)]
+        # Long enough for the helper to start and read; the body then stalls until the deadline.
+        results = s.retrieve(requests, transport_factory=StallingTransport, target_seconds=3.0, download_bytes=1000)
+        self.assertEqual([(item.failure, item.bytes_read) for item in results],
+                         [("timeout", 1000), ("download-budget-exhausted", 0)])
+
+    def test_a_helper_that_dies_is_not_reported_as_a_timeout(self):
+        results = s.retrieve([s.TargetRequest("t", URL)], transport_factory=DyingTransport)
+        self.assertEqual([(item.failure, item.content) for item in results], [("worker-failed", None)])
 
     def test_budgets_produce_explicit_attempts_without_workers(self):
         requests = [s.TargetRequest(f"t{index}", URL) for index in range(2)]
