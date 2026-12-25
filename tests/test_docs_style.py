@@ -1,5 +1,6 @@
 """The README's look is a rule, not a habit: one image format, rounded corners, no dead links."""
 from pathlib import Path
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,6 +71,23 @@ class DocsStyleTests(unittest.TestCase):
     def test_the_citation_file_names_the_released_version(self):
         from eu_compliance_guard import __version__
         self.assertIn(f"\nversion: {__version__}\n", (ROOT / "CITATION.cff").read_text(encoding="utf-8"))
+
+    def test_the_dependency_notices_name_the_locked_versions(self):
+        """An update of uv.lock (Dependabot's included) must update the notice that ships with it."""
+        locked = {item["name"]: item for item in tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]}
+        expected, todo = {}, ["pydantic"]
+        while todo:
+            name = todo.pop()
+            if name not in expected:
+                expected[name] = locked[name]["version"]
+                todo += [item["name"] for item in locked[name].get("dependencies", ())]
+        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        listed = {}
+        for line in notices.splitlines():
+            cells = [cell.strip() for cell in line.split("|")]
+            if len(cells) == 6 and cells[4].startswith("https://"):
+                listed[cells[1].lower()] = cells[2]
+        self.assertEqual(listed, expected)
 
 
 if __name__ == "__main__":
