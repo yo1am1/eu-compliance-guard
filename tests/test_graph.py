@@ -67,6 +67,8 @@ class GraphTests(unittest.TestCase):
             "def archive(rows):\n    app.storage.save(rows)\n\n\n"
             "def save(rows):\n    return rows\n\n\n"
             "class Report:\n    def flush(self):\n        self.store.save(self.rows)\n")
+        for name in ("disk", "cloud"):
+            (self.root / f"app/{name}.py").write_text("class Store:\n    def save(self, rows):\n        return rows\n")
         (self.root / "helpers.py").write_text("def save(rows):\n    return rows\n")
         (self.root / "cli.py").write_text("import helpers\n\n\ndef run(rows):\n    helpers.save(rows)\n")
         found = calls(g.build_graph(self.root))
@@ -77,9 +79,56 @@ class GraphTests(unittest.TestCase):
                          {("extracted", "app/billing.py::save")})
         self.assertEqual({(provenance, target) for provenance, source, target in found if source == "app/reports.py::archive"},
                          {("extracted", "app/storage.py::save")})
-        # An attribute's method is not this file's function of the same name: every save() stays a guess.
+        # A value's method is no module's function of the same name, and every Store.save() stays a guess.
         self.assertEqual({(provenance, target) for provenance, source, target in found if source == "app/reports.py::Report.flush"},
-                         {("ambiguous", f"{path}::save") for path in ("app/billing.py", "app/reports.py", "app/storage.py", "helpers.py")})
+                         {("ambiguous", "app/disk.py::Store.save"), ("ambiguous", "app/cloud.py::Store.save")})
+
+    def resolved(self, files: dict[str, str], source: str) -> set[tuple[str, str]]:
+        """(provenance, target) of every call of one definition in a small project of its own."""
+        with tempfile.TemporaryDirectory() as folder:
+            for path, text in files.items():
+                (Path(folder) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(folder) / path).write_text(text)
+            return {(provenance, target) for provenance, caller, target in calls(g.build_graph(Path(folder))) if caller == source}
+
+    def test_a_dotted_owner_resolves_only_when_its_first_name_is_imported(self):
+        files = {"app/storage.py": "def save(x): pass\n", "app/billing.py": "def save(x): pass\n",
+                 "web.py": "def handler(app): app.storage.save(1)\n"}
+        self.assertEqual(self.resolved(files, "web.py::handler"), set())  # app is a parameter here
+        for imported in ("import app.storage", "import app"):
+            files["web.py"] = f"{imported}\ndef handler(): app.storage.save(1)\n"
+            self.assertEqual(self.resolved(files, "web.py::handler"), {("extracted", "app/storage.py::save")}, imported)
+
+    def test_calls_that_leave_the_project_are_never_linked_to_a_namesake(self):
+        files = {"tools.py": "def dumps(x): pass\ndef get(x): pass\ndef open(x): pass\ndef save(x): pass\ndef post(x): pass\n",
+                 "web.py": "import json\nimport requests as http\nfrom pickle import dumps\n\n"
+                           "def handler(row):\n    json.dumps(row)\n    dumps(row)\n    http.post(row)\n    row.get('x')\n    open('f')\n\n"
+                           "class Model(Base):\n    def save(self):\n        super().save()\n"}
+        self.assertEqual(self.resolved(files, "web.py::handler"), set())
+        self.assertEqual(self.resolved(files, "web.py::Model.save"), set())
+        # A module that may be the project's own, below a folder that is not a declared root, stays a guess.
+        files = {"backend/shop/tools.py": "def ship(x): pass\n", "backend/web.py": "from shop.tools import ship\ndef f(): ship(1)\n"}
+        self.assertEqual(self.resolved(files, "backend/web.py::f"), {("extracted", "backend/shop/tools.py::ship")})
+
+    def test_methods_resolve_on_their_own_class_and_its_project_bases(self):
+        files = {"base.py": "class Root:\n    def send(self): pass\n\nclass Base(Root):\n    def save(self): pass\n",
+                 "models/__init__.py": "from .user import User\n",
+                 "models/user.py": "import base\n\nclass User(base.Base):\n    def run(self):\n        self.check()\n"
+                                   "        self.save()\n        self.send()\n    def check(self): pass\n"
+                                   "    def save(self):\n        super().save()\n    @classmethod\n    def create(cls): pass\n",
+                 "other.py": "class Other:\n    def check(self): pass\n    def save(self): pass\n    def send(self): pass\n    def create(self): pass\n",
+                 "loop.py": "class A(B):\n    def f(self): self.g()\nclass B(A): pass\n",
+                 "web.py": "from models import User\n\ndef handler():\n    User.create()\n    User.objects()\n"}
+        self.assertEqual(self.resolved(files, "models/user.py::User.run"),
+                         {("extracted", "models/user.py::User.check"), ("extracted", "models/user.py::User.save"),
+                          ("extracted", "base.py::Root.send")})
+        self.assertEqual(self.resolved(files, "models/user.py::User.save"), {("extracted", "base.py::Base.save")})
+        self.assertEqual(self.resolved(files, "web.py::handler"), {("extracted", "models/user.py::User.create")})
+        self.assertEqual(self.resolved(files, "loop.py::A.f"), set())  # bases that name each other end
+
+    def test_a_nested_function_is_found_by_the_one_around_it(self):
+        files = {"a.py": "def outer():\n    def step(): pass\n    step()\n", "b.py": "def step(): pass\n"}
+        self.assertEqual(self.resolved(files, "a.py::outer"), {("extracted", "a.py::outer.step")})
 
     def test_imports_resolve_in_a_src_layout(self):
         root = Path(self.temporary.name) / "packaged"
@@ -269,7 +318,7 @@ class GraphTests(unittest.TestCase):
     def test_a_guessed_shortcut_does_not_hide_the_flow_behind_it(self):
         root = Path(self.temporary.name) / "relay"
         root.mkdir()
-        (root / "b.py").write_text("def relay(x):\n    w.push(x)\n")
+        (root / "b.py").write_text("def relay(x):\n    push(x)\n")
         (root / "c.py").write_text("def relay(x):\n    return 1\n")
         (root / "d.py").write_text("def push(x):\n    return openai.complete(x)\n")
         (root / "e.py").write_text("def push(x):\n    return 1\n")
@@ -277,8 +326,8 @@ class GraphTests(unittest.TestCase):
         (root / "a.py").write_text("from b import relay\n\ndef start(email):\n    mid(email)\n\ndef mid(x):\n    relay(x)\n")
         self.assertEqual([g.describe_flow(flow) for flow in g.flows(g.build_graph(root))], [route.format(3, 6)])
         # The guessed call start -> relay reaches relay first, but may not follow a second guess to push.
-        (root / "a.py").write_text("from b import relay\n\ndef start(email):\n    obj.relay(email)\n    mid(email)\n\n"
-                                   "def mid(x):\n    relay(x)\n")
+        (root / "a.py").write_text("from elsewhere import *\n\ndef start(email):\n    relay(email)\n    mid(email)\n\n"
+                                   "def mid(x):\n    import b\n    b.relay(x)\n")
         self.assertEqual([g.describe_flow(flow) for flow in g.flows(g.build_graph(root))], [route.format(3, 7)])
 
     def test_the_contract_rejects_dangling_or_unsorted_edges(self):

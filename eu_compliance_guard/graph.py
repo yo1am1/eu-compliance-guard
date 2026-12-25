@@ -9,7 +9,9 @@ graph is a possible path, and an empty graph never shows compliance.
 from __future__ import annotations
 
 import ast
+import builtins
 from collections import Counter
+from dataclasses import dataclass, field
 import functools
 import hashlib
 import json
@@ -25,6 +27,12 @@ MAX_FLOW_DEPTH = 6
 # one such guess is mostly noise on real projects, so it is not followed.
 MAX_AMBIGUOUS_HOPS = 1
 MAX_FLOWS = 200
+
+
+# Methods of Python's own strings, lists, dicts and sets. `row.get(…)` or `names.join(…)` almost always
+# reaches one of them, so it is never linked to project code by name alone (as in Rust, STD_METHODS).
+BUILTIN_METHODS = frozenset(name for kind in (str, bytes, list, dict, set) for name in dir(kind) if name[0] != "_")
+BUILTINS = frozenset(dir(builtins))
 
 
 def node_id(path: str, name: str = "") -> str:
@@ -96,16 +104,25 @@ def is_test_file(path: str) -> bool:
 
 def _called(call: ast.Call) -> tuple[str | None, str] | None:
     """(qualifier, name): `f()` -> (None, "f"); `module.f()` -> ("module", "f"); `a.b.f()` -> ("a.b", "f");
-    `x().f()` -> ("", "f"). Only a bare name is looked up as this file's own function."""
+    `super().f()` -> ("super()", "f"); `x().f()` -> ("", "f"). Only a bare name is looked up as this
+    file's own function."""
     if isinstance(call.func, ast.Name):
         return None, call.func.id
     if isinstance(call.func, ast.Attribute):
-        parts, owner = [], call.func.value
-        while isinstance(owner, ast.Attribute):
-            parts.append(owner.attr)
-            owner = owner.value
-        return (".".join([owner.id, *reversed(parts)]) if isinstance(owner, ast.Name) else ""), call.func.attr
+        owner = call.func.value
+        if isinstance(owner, ast.Call) and isinstance(owner.func, ast.Name) and owner.func.id == "super":
+            return "super()", call.func.attr
+        return (_dotted(call.func.value) or ""), call.func.attr
     return None
+
+
+def _dotted(node) -> str | None:
+    """'a.b' for the expression `a.b`; None for anything but names joined by dots."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else None
 
 
 class _FileVisitor(ast.NodeVisitor):
@@ -120,8 +137,9 @@ class _FileVisitor(ast.NodeVisitor):
         # Names, attributes, parameters, keyword names and short string keys, per open definition:
         # gathered in the one walk of the file, so nested definitions are not walked again.
         self.identifiers: list[set[str]] = [set()]
+        self.classes: dict[str, list[str]] = {}  # qualname -> the dotted names of its base classes
         self.definitions: list[tuple] = []  # id, kind, qualname, line, end line, concepts, data, parent
-        self.calls: list[tuple[str, str | None, str, int]] = []  # caller id, qualifier, called name, line
+        self.calls: list[tuple[str, str, str | None, str, int]] = []  # caller id and qualname, qualifier, name, line
         self.imports: list[tuple[str, int, int]] = []  # module, level, line
         self.symbols: list[tuple[str, str, str, int]] = []  # local name, module, imported name, level
         self.aliases: list[tuple[str, str, int]] = []  # local name, module, level
@@ -142,6 +160,8 @@ class _FileVisitor(ast.NodeVisitor):
                                   _concepts(self.terms[node.lineno - 1:node.end_lineno or node.lineno]), _data(found), parent)
 
     def visit_ClassDef(self, node):
+        prefix = self.scope[-1][1]
+        self.classes[f"{prefix}.{node.name}" if prefix else node.name] = [base for item in node.bases if (base := _dotted(item))]
         self._define(node, "class")
 
     def visit_FunctionDef(self, node):
@@ -174,7 +194,7 @@ class _FileVisitor(ast.NodeVisitor):
     def visit_Call(self, node):
         called = _called(node)
         if called is not None:
-            self.calls.append((self.scope[-1][0], *called, node.lineno))
+            self.calls.append((*self.scope[-1], *called, node.lineno))
         self.generic_visit(node)
 
     def visit_Import(self, node):
@@ -204,12 +224,103 @@ def _guess(candidates: list[str]) -> tuple[list[str], bool]:
     return (targets, False) if len(targets) == 1 else (targets[:MAX_AMBIGUOUS], True)
 
 
-def _resolve(path: str, module: str, level: int, modules: dict[str, str]) -> str | None:
+def _absolute(path: str, module: str, level: int) -> str:
+    """The dotted module an import in the file at path names, with its leading dots resolved."""
     if level:
         package = _module(path).split(".")
         package = package[:len(package) - level + (1 if path.endswith("__init__.py") else 0)]
         module = ".".join([*package, module] if module else package)
-    return modules.get(module)
+    return module
+
+
+@dataclass
+class _Scope:
+    """What the names of one Python file mean."""
+    definitions: dict[str, str]  # qualname -> node id
+    classes: dict[str, list[str]]  # qualname -> base classes, as written
+    symbols: dict[str, tuple[str, str]] = field(default_factory=dict)  # local name -> (module, name there)
+    modules: dict[str, str] = field(default_factory=dict)  # local name -> the module it is bound to
+    external: set[str] = field(default_factory=set)  # names imported from outside the project
+
+
+MAX_REEXPORTS = 8  # imports followed from file to file (`from .user import User` in an __init__.py)
+
+
+class _Names:
+    """Python's own lookup order over the project's files, without a guess."""
+
+    def __init__(self, modules: dict[str, str], scopes: dict[str, _Scope]):
+        self.modules, self.scopes = modules, scopes
+
+    def symbol(self, path: str, name: str) -> tuple[str, str] | None:
+        """(file, top-level name) that a bare name means in the file at path."""
+        for _ in range(MAX_REEXPORTS):
+            scope = self.scopes.get(path)
+            if scope is None:
+                return None
+            if name in scope.definitions:
+                return path, name
+            if name not in scope.symbols:
+                return None
+            module, name = scope.symbols[name]
+            path = self.modules.get(module, "")
+        return None
+
+    def module(self, path: str, owner: str) -> str | None:
+        """The project file an owner names: an imported module, or a dotted path below one (`app.storage`)."""
+        root, _, rest = owner.partition(".")
+        bound = self.scopes[path].modules.get(root)
+        return self.modules.get(f"{bound}.{rest}" if rest else bound) if bound else None
+
+    def owned(self, path: str, dotted: str) -> tuple[str, str] | None:
+        """(file, top-level name) of `Name` or `module.Name`."""
+        owner, _, name = dotted.rpartition(".")
+        if not owner:
+            return self.symbol(path, name)
+        source = self.module(path, owner)
+        return self.symbol(source, name) if source else None
+
+    def method(self, path: str, owner: str, name: str, *, inherited: bool = False) -> str | None:
+        """The method of a class, or of its nearest project base class (only of a base when inherited)."""
+        queue, seen = [(path, owner)], set()
+        for path, owner in queue:  # breadth first; bases are appended below
+            if (path, owner) in seen:
+                continue
+            seen.add((path, owner))
+            scope = self.scopes[path]
+            found = scope.definitions.get(f"{owner}.{name}")
+            if found and not (inherited and len(seen) == 1):
+                return found
+            queue += [base for item in scope.classes.get(owner, []) if (base := self.owned(path, item))]
+        return None
+
+    def call(self, path: str, caller: str, qualifier: str | None, name: str) -> tuple[str | None, bool]:
+        """(node id, settled): what a call reaches; settled when its names say where it goes, so that
+        a call that then reaches nothing in the project (`json.dumps()`) must not be guessed."""
+        scope = self.scopes[path]
+        if qualifier is None:
+            enclosing = caller
+            while enclosing:  # a function defined inside the calling one, or beside it in the same function
+                if enclosing not in scope.classes and f"{enclosing}.{name}" in scope.definitions:
+                    return scope.definitions[f"{enclosing}.{name}"], True
+                enclosing = enclosing.rpartition(".")[0]
+            found = self.symbol(path, name)
+            return (self.scopes[found[0]].definitions[found[1]], True) if found else (
+                None, name in scope.external or name in BUILTINS)
+        if qualifier in ("self", "cls", "super()"):
+            owner = caller
+            while owner and owner not in scope.classes:
+                owner = owner.rpartition(".")[0]
+            found = self.method(path, owner, name, inherited=qualifier == "super()") if owner else None
+            return found, bool(found) or qualifier == "super()" or name in BUILTIN_METHODS
+        source = self.module(path, qualifier)
+        if source:
+            found = self.symbol(source, name)
+            return (self.scopes[found[0]].definitions[found[1]] if found else None), True
+        owner = self.owned(path, qualifier)
+        if owner and owner[1] in self.scopes[owner[0]].classes:
+            return self.method(*owner, name), True  # `User.create()`
+        return None, qualifier.partition(".")[0] in scope.external or name in BUILTIN_METHODS
 
 
 def _rust_graph(files) -> tuple[dict, set, int, int, list]:
@@ -369,9 +480,11 @@ def build_graph(root: Path, exclude: frozenset[str] = frozenset()) -> m.ProjectG
     nodes: dict[str, m.GraphNode] = {}
     edges: set[tuple[str, str, str, str, int]] = set()  # source, kind, target, provenance, line
     by_name: dict[str, list[str]] = {}
-    pending_calls: list[tuple[str, str, str | None, str, int]] = []  # path, caller, qualifier, name, line
-    top_level: dict[str, dict[str, str]] = {}  # path -> top-level name -> node id
-    scopes: dict[str, tuple[dict[str, str], dict[str, str]]] = {}  # path -> (symbol -> node id, alias -> path)
+    methods: dict[str, list[str]] = {}  # the part of by_name defined in a class
+    pending_calls: list[tuple[str, tuple]] = []  # path, the visitor's call
+    scopes: dict[str, _Scope] = {}
+    # An import whose first part names no file or folder here comes from outside the project.
+    here = {part.removesuffix(".py") for path, _, _ in python for part in path.split("/")}
     parsed = 0
     for path, _, text in python:
         try:
@@ -392,47 +505,30 @@ def build_graph(root: Path, exclude: frozenset[str] = frozenset()) -> m.ProjectG
             nodes[identity] = m.GraphNode(id=identity, kind=kind, path=path, name=qualname, line=line, end_line=end,
                                           concepts=concepts, data=data)
             edges.add((parent, "defines", identity, "extracted", line))
-            by_name.setdefault(qualname.rsplit(".", 1)[-1], []).append(identity)
-        pending_calls += [(path, *call) for call in visitor.calls]
-        top_level[path] = {item[2]: item[0] for item in visitor.definitions if "." not in item[2]}
-        scopes[path] = ({}, {})
+            owner, _, name = qualname.rpartition(".")
+            by_name.setdefault(name, []).append(identity)
+            if owner in visitor.classes:
+                methods.setdefault(name, []).append(identity)
+        pending_calls += [(path, call) for call in visitor.calls]
+        scope = scopes[path] = _Scope({item[2]: item[0] for item in visitor.definitions}, visitor.classes)
         for local, module, level in visitor.aliases:
-            target = _resolve(path, module, level, modules)
-            if target is not None:
-                scopes[path][1][local] = target
-        pending_symbols = [(path, local, module, name, level) for local, module, name, level in visitor.symbols]
-        for _, local, module, name, level in pending_symbols:
-            scopes[path][0].setdefault(local, f"{module}\0{name}\0{level}")
+            scope.modules[local] = _absolute(path, module, level)
+            if not level and module.partition(".")[0] not in here:
+                scope.external.add(local)
+        for local, module, name, level in visitor.symbols:
+            scope.symbols.setdefault(local, (_absolute(path, module, level), name))
         for module, level, line in visitor.imports:
-            target = _resolve(path, module, level, modules)
+            target = modules.get(_absolute(path, module, level))
             if target is not None and target != path:
                 edges.add((node_id(path), "imports", node_id(target), "extracted", line))
-    def module_of(path: str, qualifier: str) -> str | None:
-        """The project file an owner names: an imported name, or a dotted module path (`app.storage`)."""
-        return scopes.get(path, ({}, {}))[1].get(qualifier) or (modules.get(qualifier) if "." in qualifier else None)
 
-    def lookup(path: str, qualifier: str | None, name: str) -> str | None:
-        """Python's own lookup order: this file's definitions, then imported names and modules."""
-        symbols = scopes.get(path, ({}, {}))[0]
-        if qualifier is None:
-            if name in top_level.get(path, {}):
-                return top_level[path][name]
-            if name in symbols:
-                module, imported, level = symbols[name].split("\0")
-                source = _resolve(path, module, int(level), modules)
-                return top_level.get(source, {}).get(imported) if source else None
-            return None
-        source = module_of(path, qualifier)
-        return top_level.get(source, {}).get(name) if source else None
-
-    for path, caller, qualifier, name, line in pending_calls:
-        found = lookup(path, qualifier, name)
-        if found is not None:
-            edges.add((caller, "calls", found, "extracted", line))
-            continue
-        if qualifier is not None and module_of(path, qualifier):
-            continue  # a project module's attribute that defines nothing by that name: no guess
-        targets, guessed = _guess(by_name.get(name, []))
+    names = _Names(modules, scopes)
+    for path, (caller, qualname, qualifier, name, line) in pending_calls:
+        found, settled = names.call(path, qualname, qualifier, name)
+        # On a value whose type is unknown (`row.save()`), only a method can answer, never a function.
+        by_value = qualifier is not None and qualifier.partition(".")[0] not in scopes[path].modules
+        candidates = [] if settled else (methods if by_value else by_name).get(name, [])
+        targets, guessed = ([found], False) if found else _guess(candidates)
         for target in targets:
             edges.add((caller, "calls", target, "ambiguous" if guessed else "extracted", line))
     rust_nodes, rust_edges, rust_parsed, rust_skipped, rust = _rust_graph(files)
