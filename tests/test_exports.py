@@ -68,6 +68,29 @@ class ExportTests(unittest.TestCase):
         named = exports.ropa(m.parse_record(m.RevalidationInput, json.dumps(data).encode()))
         self.assertNotIn("controller: establishment (Art. 30(1)(a)) not declared", named["gaps"])
 
+    def test_conflicting_facts_and_undeclared_fields_are_gaps(self):
+        data = declarations()
+        activities = data["scope"]["activities"]
+        for fact in (data["scope"]["roles"][0], activities[0]["lawful_basis"], activities[1]["lawful_basis"],
+                     activities[0]["recipients"][0]):
+            fact["conflicts"] = ["fact-unknown"]
+        gaps = exports.ropa(m.parse_record(m.RevalidationInput, json.dumps(data).encode()))["gaps"]
+        self.assertIn("controller: 'Fictional declared role' has conflicting declarations", gaps)
+        self.assertIn("activity-signup: 'Fictional email provider' is assumed and has conflicting declarations", gaps)
+        self.assertIn("activity-signup: locations and third-country transfers (Art. 30(1)(e)) not declared", gaps)
+        self.assertTrue([gap for gap in gaps if gap.startswith("controller: names and contact details")])
+
+    def test_dpia_without_activities_never_reads_as_a_clean_screening(self):
+        self.assertNotIn("No processing activity", exports.dpia(self.declared)["note"])
+        data = declarations()
+        data["scope"]["activities"] = []
+        empty = exports.dpia(m.parse_record(m.RevalidationInput, json.dumps(data).encode()))
+        self.assertTrue(empty["note"].startswith("No processing activity is declared"))
+        markdown = exports.to_markdown(empty)
+        self.assertLess(markdown.index("No processing activity"), markdown.index("| Criterion"))
+        scale = next(line for line in exports.to_markdown(exports.dpia(self.declared)).splitlines() if line.startswith("| Data processed"))
+        self.assertIn("| not searched for |", scale)
+
     def test_dpia_inputs_show_signals_and_never_answer(self):
         screening = exports.dpia(self.declared)
         by_id = {item["id"]: item for item in screening["criteria"]}
@@ -93,6 +116,11 @@ class ExportTests(unittest.TestCase):
         linked_markdown = exports.to_markdown(exports.ropa(m.parse_record(m.RevalidationInput, json.dumps(linked).encode())))
         self.assertNotIn("](", linked_markdown)  # declared text renders as text, never as a link or a remote image
         self.assertIn("![fictional]&#40;https://tracker.example/pixel.png)", linked_markdown)
+        controls = declarations()
+        controls["scope"]["activities"][1]["purpose"] = "Fictional\x1b[2J purpose\u202e\n# forged heading"
+        controls_markdown = exports.to_markdown(exports.ropa(m.parse_record(m.RevalidationInput, json.dumps(controls).encode())))
+        self.assertTrue(all(line.isprintable() for line in controls_markdown.split("\n")))
+        self.assertIn("## activity-newsletter: Fictional [2J purpose # forged heading", controls_markdown)
         rows = list(csv.reader(io.StringIO(exports.to_csv(record))))
         self.assertEqual(rows[2][2][:1], "'")  # a formula is kept as text
         data = declarations()

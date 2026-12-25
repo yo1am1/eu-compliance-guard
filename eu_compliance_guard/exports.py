@@ -4,9 +4,10 @@
 entry per declared activity. `export dpia` drafts DPIA screening inputs: the three cases of
 Article 35(3) (law) and the nine criteria of the WP29 guidelines endorsed by the EDPB (WP248
 rev.01, guidance), each with the signals the declarations show. Every value keeps its basis
-(observed, declared, assumed, unknown); a missing or uncertain field is listed as a gap, never
-filled in. Nothing is decided: whether a DPIA is required, or a record is complete, is a
-reviewer's call. JSON, Markdown, and CSV for the record; deterministic, from the files alone.
+(observed, declared, assumed, unknown); a missing or uncertain field, or a fact with conflicting
+declarations, is listed as a gap, never filled in. Nothing is decided: whether a DPIA is
+required, or a record is complete, is a reviewer's call. JSON, Markdown, and CSV for the
+record; deterministic, from the files alone.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import json
 
 from . import models as m
 from .grounding import CONCEPTS, tokens
+from .nextstep import one_line
 from .notice import LEGAL_NOTICE
 
 DRAFT = "DRAFT for review: generated from declarations, not verified, not legal advice."
@@ -37,12 +39,21 @@ def _fact_text(fact: dict) -> str:
     return f"{fact['key']}: {_value(fact['value'])} [{fact['basis']}]"
 
 
+def _fact_gaps(where: str, facts) -> list[str]:
+    """Why each open fact is not a settled entry: an uncertain basis, or declarations that conflict."""
+    return [f"{where}: '{fact.key}' " + " and ".join(
+                [f"is {fact.basis}"] * (fact.basis in ("assumed", "unknown")) + ["has conflicting declarations"] * bool(fact.conflicts))
+            for fact in facts if m.open_fact(fact)]
+
+
 def ropa(declared: m.RevalidationInput) -> dict:
     scope = declared.scope
     activities, gaps = [], []
     if not scope.establishment:
         gaps.append("controller: establishment (Art. 30(1)(a)) not declared")
-    gaps += [f"controller: '{fact.key}' is {fact.basis}" for fact in scope.roles if fact.basis in ("assumed", "unknown")]
+    gaps.append("controller: names and contact details of the controller, any joint controller, representative and data "
+                "protection officer (Art. 30(1)(a)) are not part of the declarations; add them")
+    gaps += _fact_gaps("controller", scope.roles)
     for activity in scope.activities:
         entry = {"id": activity.id, "purpose": activity.purpose, "data_subjects": list(activity.subjects),
                  "data_categories": list(activity.data_categories), "lawful_basis": _fact(activity.lawful_basis),
@@ -54,14 +65,13 @@ def ropa(declared: m.RevalidationInput) -> dict:
         for field, label in (("data_subjects", "categories of data subjects (Art. 30(1)(c))"),
                              ("data_categories", "categories of personal data (Art. 30(1)(c))"),
                              ("recipients", "recipients (Art. 30(1)(d))"),
+                             ("locations_and_transfers", "locations and third-country transfers (Art. 30(1)(e))"),
                              ("retention", "time limits for erasure (Art. 30(1)(f))")):
             if not entry[field]:
                 gaps.append(f"{activity.id}: {label} not declared")
         gaps.append(f"{activity.id}: security measures (Art. 30(1)(g)) are not part of the declarations; describe them")
-        for fact in [entry["lawful_basis"], *entry["roles"], *entry["recipients"], *entry["locations_and_transfers"],
-                     *entry["storage"], *entry["retention"]]:
-            if fact["basis"] in ("assumed", "unknown"):
-                gaps.append(f"{activity.id}: '{fact['key']}' is {fact['basis']}")
+        gaps += _fact_gaps(activity.id, [activity.lawful_basis, *activity.roles, *activity.recipients, *activity.locations,
+                                         *activity.stores, *activity.retention])
     if not scope.activities:
         gaps.append("no processing activity is declared")
     return {"kind": "ropa", "title": "Record of processing activities (GDPR Article 30(1))", "status": DRAFT,
@@ -117,8 +127,11 @@ def dpia(declared: m.RevalidationInput) -> dict:
     return {"kind": "dpia", "title": "DPIA screening inputs (GDPR Article 35)", "status": DRAFT,
             "project_id": declared.project_id, "assessment_date": declared.scope.assessment_date,
             "criteria": criteria, "guidance_criteria_with_signals": suggested,
-            "note": ("Under WP248 rev.01, processing meeting two or more criteria will in most cases need a DPIA. "
-                     "Signals are words in the declarations that suggest a criterion; each answer is a reviewer's.")}
+            "note": (("" if declared.scope.activities else "No processing activity is declared, so nothing was searched for "
+                      "signals. ") +
+                     "Under WP248 rev.01, processing meeting two or more criteria will in most cases need a DPIA. "
+                     "Signals are words in the declarations that suggest a criterion; no word can show large scale "
+                     "(criterion 5), and a criterion without signals is not ruled out. Each answer is a reviewer's.")}
 
 
 def to_markdown(export: dict) -> str:
@@ -139,18 +152,19 @@ def to_markdown(export: dict) -> str:
             lines.append("- Security measures: not declared")
         lines += ["", "## Gaps", ""] + [f"- {gap}" for gap in export["gaps"]]
     else:
-        lines += ["| Criterion | Source | Signals in the declarations | Answer |", "|---|---|---|---|"]
+        searchable = {identity for identity, _, _, _, words in CRITERIA if words}
+        lines += [export["note"], "", "| Criterion | Source | Signals in the declarations | Answer |", "|---|---|---|---|"]
         for item in export["criteria"]:
-            signals = "; ".join(f"{s['activity']}: {', '.join(s['words'])}" for s in item["signals"]) or "none found"
+            signals = "; ".join(f"{s['activity']}: {', '.join(s['words'])}" for s in item["signals"]) or (
+                "no word matched" if item["id"] in searchable else "not searched for")
             lines.append(f"| {item['criterion']} | {item['source']} ({item['kind']}) | {signals} | reviewer to answer |")
-        lines += ["", export["note"]]
     lines += ["", LEGAL_NOTICE]
     return "\n".join(_cell(line) for line in lines) + "\n"
 
 
 def _cell(line: str) -> str:
-    """Declared text never breaks the Markdown: no line breaks inside a line, no raw HTML, no link or image."""
-    return " ".join(line.splitlines()).replace("<", "&lt;").replace(">", "&gt;").replace("](", "]&#40;")
+    """Declared text never breaks the Markdown: no line breaks or control codes inside a line, no raw HTML, no link or image."""
+    return one_line(line).replace("<", "&lt;").replace(">", "&gt;").replace("](", "]&#40;")
 
 
 def to_csv(export: dict) -> str:
