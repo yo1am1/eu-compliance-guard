@@ -90,7 +90,10 @@ def uk_version(identifier: str | None, url: str | None = None) -> dict | None:
     candidates = []
     for value in (url, identifier):
         if value and "://" in value:
-            parts = urlsplit(value)
+            try:
+                parts = urlsplit(value)
+            except ValueError:  # "http://[bad" is not a URL
+                continue
             if parts.hostname in UK.hosts or parts.hostname == "legislation.gov.uk":
                 candidates.append(parts.path)  # the site's own URIs: http://www.legislation.gov.uk/id/...
     if identifier and "://" not in identifier:
