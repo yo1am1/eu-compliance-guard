@@ -290,6 +290,76 @@ class RevalidationModelTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             m.RevalidationBundle.model_validate(payload)
 
+    def test_support_the_assembly_would_never_record_is_rejected(self):
+        later = "2026-10-18T10:00:01Z"
+
+        def both(name, **changes):
+            """The same change in the declaration and in the effective record that must mirror it."""
+            def change(p):
+                p["declarations"][name][0].update(changes)
+                p["effective_" + name][0].update(changes)
+            return change
+
+        def no_provisions(p):
+            p["declarations"]["obligations"][0].update(source_provisions=[])
+
+        def guidance_for_a_duty(p):
+            p["declarations"]["source_targets"][0]["intended_type"] = "final_guidance"
+            p["declarations"]["sources"][0]["source"].update(type="final_guidance", synthetic=False)
+            digest = p["declarations"]["sources"][0]["source"]["content_digest"]
+            target, name = p["declarations"]["source_targets"][0], digest.removeprefix("sha256:")
+            confirmed(p, target, digest, name)
+
+        def confirmed(p, target, digest, name):
+            shared = {"publisher": target["publisher"], "language": target["language"]}
+            p["source_attempts"] = [{
+                "id": "attempt-example", "source_target_id": target["id"], "intended_url": target["intended_url"],
+                "intended_identifier": target["intended_identifier"], "intended_type": target["intended_type"], **shared,
+                "attempted_at": STAMP, "state": "retrieved", "retrieved_source": {"id": "retrieved-example", "revision": 0},
+                "last_successful_source": {"id": "source-example", "revision": 0},
+                "retrieval": {"requested_url": target["intended_url"], "final_url": target["intended_url"], "redirects": [],
+                              "started_at": STAMP, "ended_at": STAMP, "status": 200, "media_type": "text/plain",
+                              "bytes_read": 1, "digest": digest, "artifact_path": f"sources/{name}.bin",
+                              "admission": "accepted", "admission_reason": "content-only-not-authority",
+                              "comparison": "same_bytes"}}]
+            p["retrieved_sources"] = [{
+                "id": "retrieved-example", "revision": 0, "type": target["intended_type"], **shared,
+                "identifier": target["intended_identifier"], "url": target["intended_url"],
+                "jurisdiction": target["jurisdiction"], "retrieved_at": STAMP, "content_digest": digest,
+                "provisions": [], "related_source_ids": [], "synthetic": False}]
+
+        def recommendation(p):
+            guidance_for_a_duty(p)
+            p["declarations"]["obligations"][0].update(classification="recommendation")
+
+        for allowed in (lambda p: None, recommendation):
+            payload = supported_payload()
+            allowed(payload)
+            m.RevalidationBundle.model_validate(payload)
+        unmet = {
+            "decision after the run": both("applicability_decisions", reviewed_at=later),
+            "evidence review after the run": lambda p: p["declarations"]["evidence_reviews"][0].update(reviewed_at=later),
+            "source review after the run":
+                lambda p: p["declarations"]["source_reviews"][0].update(last_successful_verification=later),
+            "obligation family outside the eleven": lambda p: p["declarations"]["obligations"][0].update(family="tax"),
+            "target family outside the eleven": lambda p: p["declarations"]["source_targets"][0].update(family="tax"),
+            "obligation without provisions": no_provisions,
+            "duty resting on guidance": guidance_for_a_duty,
+        }
+        for name, change in unmet.items():
+            payload = supported_payload()
+            change(payload)
+            # The declarations stay valid; only the claim built on them is refused. Without the
+            # evidence review's pass, so that the decision alone is examined.
+            m.RevalidationInput.model_validate(payload["declarations"])
+            if "evidence review" not in name:
+                payload["obligation_dispositions"][0].update(manual_review="unresolved")
+                payload["obligation_dispositions"][0]["required_method_dispositions"][0].update(
+                    outcome="unresolved_review", missing_evidence=["Fictional open review"])
+                payload["requirement_assessments"][0].update(state="unresolved", gaps=["Fictional open review"])
+            with self.subTest(name), self.assertRaises(ValidationError):
+                m.RevalidationBundle.model_validate(payload)
+
     def test_unsupported_requirement_and_evidence_upgrades_are_rejected(self):
         payload = bundle_payload()
         payload["requirement_assessments"][0].update(state="supported", gaps=[])
@@ -317,6 +387,11 @@ class RevalidationModelTests(unittest.TestCase):
                          source_refs=[{"id": "source-example", "revision": 0}])
         payload["declarations"]["family_screenings"] = [deepcopy(screening)]
         m.RevalidationBundle.model_validate(payload)
+        late = deepcopy(payload)
+        for record in (late["family_screenings"][0], late["declarations"]["family_screenings"][0]):
+            record.update(reviewed_at="2026-10-18T10:00:01Z")
+        with self.assertRaises(ValidationError):
+            m.RevalidationBundle.model_validate(late)
         for changes in ({"assessment_date": "2026-10-17"}, {"reviewer": " "}, {"reviewed_at": None},
                         {"fact_refs": []}, {"source_refs": []}, {"synthetic": False},
                         {"source_refs": [{"id": "missing", "revision": 0}]}):

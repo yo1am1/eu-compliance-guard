@@ -185,11 +185,6 @@ class ContentAdmission:
     reason: str
 
 
-def _after_run(value: str | None, timestamp: str) -> bool:
-    """An attestation dated after the run that reads it cannot be an accountable review."""
-    return bool(value) and datetime.fromisoformat(value) > datetime.fromisoformat(timestamp)
-
-
 def pin_problems(pins, sources: dict, source_gaps: dict, duty: bool = False) -> list[str]:
     """Codes (keys of PIN_GAPS) for provision pins that cannot carry reviewed text, in pin order.
 
@@ -512,13 +507,14 @@ def identifier_forms(identifier: str) -> list[str]:
     written "2016/679" and the consolidated 02002L0058-20091219 "2002/58"."""
     forms = [identifier]
     celex = identifier.split("-", 1)[0]
-    if len(celex) >= 10 and celex[0] in "03" and celex[1:5].isdigit():
+    # Ascii first: str.isdigit() also accepts "²", which int() refuses.
+    if celex.isascii() and len(celex) >= 10 and celex[0] in "03" and celex[1:5].isdigit():
         kind_end = 5
         while kind_end < len(celex) and celex[kind_end].isalpha():
             kind_end += 1
         number = celex[kind_end:]
-        if kind_end > 5 and number.isdigit() and int(number):
-            forms.append(f"{celex[1:5]}/{int(number)}")
+        if kind_end > 5 and number.isdigit() and number.strip("0"):
+            forms.append(f"{celex[1:5]}/{number.lstrip('0')}")
     return forms
 
 
@@ -595,7 +591,11 @@ class _Assembly:
             retained = failure is None
             candidate = None
             if retained:
-                candidate = m.LegalSource(id=_derived_id("retrieved", f"{target.id}:{digest}"), revision=0,
+                candidate_id = _derived_id("retrieved", f"{target.id}:{digest}")
+                while candidate_id in self.sources:
+                    # An earlier run's candidate, since selected as a source under the identifier it had there.
+                    candidate_id = _derived_id("retrieved", candidate_id)
+                candidate = m.LegalSource(id=candidate_id, revision=0,
                     type=target.intended_type, publisher=target.publisher, identifier=target.intended_identifier,
                     url=result.final_url, language=target.language, jurisdiction=target.jurisdiction,
                     retrieved_at=result.ended_at, content_digest=digest, provisions=[], related_source_ids=[],
@@ -694,7 +694,7 @@ class _Assembly:
             review = source_reviews.get((source.id, declared.scope.assessment_date))
             if not review or review.state != "reviewed_for_assessment" or not review.reviewer or not review.reviewer.strip() or not review.last_successful_verification:
                 problems.append("accountable source review missing for assessment date")
-            if review and _after_run(review.last_successful_verification, timestamp):
+            if review and m.dated_after(review.last_successful_verification, timestamp):
                 problems.append("source review dated after this run")
             if review:
                 problems.extend("source review gap: " + gap for gap in review.gaps)
@@ -762,7 +762,7 @@ class _Assembly:
                 problems.append("declared applicability remains unresolved")
             if not m.accountable(original):
                 problems.append("accountable applicability reasoning missing")
-            if _after_run(original.reviewed_at, timestamp):
+            if m.dated_after(original.reviewed_at, timestamp):
                 problems.append("applicability review dated after this run")
             if original.assessment_date != declared.scope.assessment_date:
                 problems.append("applicability assessment date mismatch")
@@ -823,7 +823,7 @@ class _Assembly:
                 missing.append(NOT_ASSESSED if not_applicable else "Accountable evidence review missing.")
                 manual_states.append("pending")
             else:
-                accountable = m.accountable(review) and not _after_run(review.reviewed_at, timestamp)
+                accountable = m.accountable(review) and not m.dated_after(review.reviewed_at, timestamp)
                 if review.state == "insufficient" and accountable:
                     outcome = "observed_failure"
                     manual_states.append("unsupported")
@@ -911,7 +911,7 @@ class _Assembly:
                     problems.append("Family applicability remains unresolved.")
                 if not m.accountable(original) or original.assessment_date != declared.scope.assessment_date:
                     problems.append("Accountable family reasoning/date missing.")
-                if _after_run(original.reviewed_at, timestamp):
+                if m.dated_after(original.reviewed_at, timestamp):
                     problems.append("Family screening dated after this run.")
                 problems.extend(fact_problems(original.fact_refs))
                 if not original.source_refs or any(source_gaps[pin.id] for pin in original.source_refs):
@@ -1121,9 +1121,10 @@ def run(input_path: str | os.PathLike, output_path: str | os.PathLike, *, fetch_
             try:
                 retrievals = sources.retrieve(requests, **options)
                 # The same consent, host registry and bounds: is a newer consolidated version in force?
-                # Both retrievals share the run's one network time budget.
+                # Both retrievals share the run's one network time and download budget.
                 notes = consolidation.notes(versions, sources.retrieve([item[2] for item in versions], **options,
-                    network_seconds=sources.NETWORK_SECONDS - (time.monotonic() - network_started))) if versions else []
+                    network_seconds=sources.NETWORK_SECONDS - (time.monotonic() - network_started),
+                    download_bytes=sources.MAX_DOWNLOAD_BYTES - sum(item.bytes_read for item in retrievals))) if versions else []
             except sources.RetrievalHelperError:
                 raise RevalidationError("retrieval-failed") from None
             # The network has its own fixed budget; local assembly keeps its cooperative budget.

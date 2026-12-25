@@ -7,7 +7,7 @@ does not run target code and is not a security sandbox.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import datetime, timezone
 import http.client
 import ipaddress
@@ -248,8 +248,10 @@ def _media_type(headers: list[tuple[str, str]], allowed: frozenset[str] = MEDIA_
 
 
 def fetch(request: TargetRequest, transport, *, limit: int, deadline: float,
-          clock=time.monotonic, now=utc_now) -> FetchResult:
-    """One target's bounded GETs and redirects; every failure becomes a safe result."""
+          clock=time.monotonic, now=utc_now, received=None) -> FetchResult:
+    """One target's bounded GETs and redirects; every failure becomes a safe result.
+
+    `received`, a shared counter, follows the body bytes read, so they are known even if this never returns."""
     started = now()
     state = {"redirects": [], "status": None, "media_type": None, "charset": None, "bytes_read": 0}
 
@@ -306,13 +308,13 @@ def fetch(request: TargetRequest, transport, *, limit: int, deadline: float,
                         raise RetrievalFailure("too-many-redirects")
                     if len(locations[0]) > MAX_URL_CHARS:
                         raise RetrievalFailure("unsafe-redirect")
-                    location = urljoin(url, locations[0])
-                    upgraded = urlsplit(location)
-                    if upgraded.scheme == "http" and upgraded.hostname == host and host in HTTPS_UPGRADE_HOSTS:
-                        location = "https" + location[len("http"):]
                     try:
+                        location = urljoin(url, locations[0])
+                        upgraded = urlsplit(location)
+                        if upgraded.scheme == "http" and upgraded.hostname == host and host in HTTPS_UPGRADE_HOSTS:
+                            location = "https" + location[len("http"):]
                         check_url(location, hosts)
-                    except RetrievalFailure:
+                    except (RetrievalFailure, ValueError):  # ValueError: a malformed destination such as "https://["
                         raise RetrievalFailure("unsafe-redirect") from None
                     if location in seen:
                         raise RetrievalFailure("redirect-loop")
@@ -338,6 +340,8 @@ def fetch(request: TargetRequest, transport, *, limit: int, deadline: float,
                     if not chunk:
                         break
                     state["bytes_read"] += len(chunk)
+                    if received is not None:
+                        received.value = state["bytes_read"]
                     if state["bytes_read"] > limit:
                         raise RetrievalFailure("response-too-large")
                     chunks.append(chunk)
@@ -362,9 +366,10 @@ def fetch(request: TargetRequest, transport, *, limit: int, deadline: float,
         return result("connect-failed")
 
 
-def _worker(request: TargetRequest, transport_factory, limit: int, seconds: float, staged: str, connection) -> None:
+def _worker(request: TargetRequest, transport_factory, limit: int, seconds: float, staged: str, connection,
+            received) -> None:
     try:
-        outcome = fetch(request, transport_factory(), limit=limit, deadline=time.monotonic() + seconds)
+        outcome = fetch(request, transport_factory(), limit=limit, deadline=time.monotonic() + seconds, received=received)
         if outcome.content is not None:
             fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             with os.fdopen(fd, "wb") as handle:
@@ -430,7 +435,8 @@ def _from_message(request: TargetRequest, message, started: str, content: bytes 
 
 
 def retrieve(requests: list[TargetRequest], *, transport_factory=SystemTransport,
-             target_seconds: float | None = None, network_seconds: float = NETWORK_SECONDS) -> list[FetchResult]:
+             target_seconds: float | None = None, network_seconds: float = NETWORK_SECONDS,
+             download_bytes: int = MAX_DOWNLOAD_BYTES) -> list[FetchResult]:
     """Fetch targets sequentially, one disposable helper at a time, within fixed bounds."""
     if len(requests) > MAX_TARGETS:
         raise ValueError("too many retrieval targets")
@@ -443,7 +449,7 @@ def retrieve(requests: list[TargetRequest], *, transport_factory=SystemTransport
         for index, request in enumerate(requests):
             started = utc_now()
             left = network_deadline - time.monotonic()
-            limit = min(MAX_RESPONSE_BYTES, MAX_DOWNLOAD_BYTES - used)
+            limit = min(MAX_RESPONSE_BYTES, download_bytes - used)
             refusal = ("synthetic-target-not-fetched" if request.synthetic else "network-budget-exhausted" if left <= 0
                        else "download-budget-exhausted" if limit <= 0 else None)
             if refusal is None:
@@ -462,8 +468,9 @@ def retrieve(requests: list[TargetRequest], *, transport_factory=SystemTransport
             seconds = min(budget, left)
             staged = os.path.join(staging, f"{index}.body")
             receiver, sender = context.Pipe(duplex=False)
-            process = context.Process(target=_worker, args=(request, transport_factory, limit, seconds, staged, sender),
-                                      daemon=True)
+            received = context.RawValue("Q", 0)
+            process = context.Process(target=_worker, daemon=True,
+                                      args=(request, transport_factory, limit, seconds, staged, sender, received))
             message = None
             try:
                 process.start()
@@ -471,7 +478,7 @@ def retrieve(requests: list[TargetRequest], *, transport_factory=SystemTransport
                 if receiver.poll(seconds):
                     message = receiver.recv()
             except (EOFError, OSError):
-                message = None if process.pid else {"failure": "worker-failed"}  # the helper never started
+                message = {"failure": "worker-failed"}  # the helper never started, or ended without an answer
             finally:
                 receiver.close()
                 if process.pid:
@@ -484,7 +491,9 @@ def retrieve(requests: list[TargetRequest], *, transport_factory=SystemTransport
                 if isinstance(message, dict) and message.get("staged") is True and type(message.get("bytes_read")) is int:
                     content = _read_staged(staged, message["bytes_read"], limit)
                 outcome = _from_message(request, message if isinstance(message, dict) else {}, started, content)
-            used += min(outcome.bytes_read, limit + 1)
+            # A helper stopped at the deadline sent no result; what it had downloaded still counts.
+            outcome = replace(outcome, bytes_read=max(outcome.bytes_read, received.value))
+            used += outcome.bytes_read
             results.append(outcome)
     return results
 

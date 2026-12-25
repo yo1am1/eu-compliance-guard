@@ -649,6 +649,13 @@ class HistoryTests(unittest.TestCase):
             self.successor()
         self.assertEqual(caught.exception.code, "corrupt-run")
 
+    def test_a_run_that_reached_the_selected_file_limit_can_still_be_read_back(self):
+        # Its folder also holds the bundle, the report and any downloaded texts.
+        selected = sum(path.stat().st_size for path in (self.root / "revalidation-synthetic").iterdir())
+        with patch.object(r, "MAX_TOTAL_BYTES", selected):
+            r.run(self.input, self.root / "at-limit")
+            self.assertEqual(h.load_run(self.root / "at-limit")[0].project_id, "project-example")
+
     def test_predecessor_bundle_byte_bound_and_safe_view_adapter(self):
         bundle_file = self.prior_path / "bundle.json"
         bundle_file.write_bytes(bundle_file.read_bytes() + b" " * m.MAX_BUNDLE_BYTES)
