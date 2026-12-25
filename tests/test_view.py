@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from eu_compliance_guard import models as m, revalidation as r, scorecard as s, view as v
+from eu_compliance_guard import graph as g, graph_view, models as m, revalidation as r, scorecard as s, view as v
 from eu_compliance_guard.__main__ import main
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/revalidation-synthetic.json"
@@ -45,14 +45,15 @@ class RunViewTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         html = path.read_text()
         self.assertIn(self.bundle.run.id, html)
-        self.assertIn("FICTIONAL / SYNTHETIC DATA", html)
+        self.assertEqual(html.count("Fictional data."), 1)  # once, at the top, before anything it qualifies
+        self.assertLess(html.index("Fictional data."), html.index("<dl"))
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt; &amp; &lt;img src=x", html)
         self.assertNotRegex(html, r"(?i)<script|<img|<link|<iframe|https?://")
         self.assertIn("default-src 'none'", html)
         self.assertIn("no compliance verdict", html)
         for family in m.LEGAL_FAMILIES:
             self.assertIn(f"<td>{family}</td>", html)
-        self.assertEqual(len(re.findall(r'<span class="tag [a-z]*">family</span>', html)), 11)
+        self.assertEqual(html.count("<td><code>gdpr</code></td>"), 1)  # the group names the area, not every row
         v.write_view(self.run)  # A later view replaces the derived file.
         self.assertEqual(sorted(item.name for item in path.parent.iterdir()),
                          sorted([path.name, "run-20261025T000000Z.scorecard.json", "run-20261025T000000Z.dashboard.html"]))
@@ -71,12 +72,12 @@ class RunViewTests(unittest.TestCase):
         run = self.runs / "run-20261025T000001Z"
         r.run(self.input, run)
         html = v.write_view(run).read_text()
-        self.assertIn("<summary>Article 1 — Fictional review records</summary>", html)
+        self.assertIn('<summary>Article 1, <span class="law">Fictional review records</span></summary><blockquote class="law">', html)
         self.assertIn("retain a declared review record &amp; 1 &lt; 2.", html)
         self.assertIn("Unreviewed candidate text", html)
-        self.assertRegex(html, r"Articles to read: Article 2 <span class=\"muted\">Fictional erasure")
+        self.assertRegex(html, r"Articles to read:<ul><li>Article 2 <span class=\"law\">Fictional erasure</span>")
         self.assertIn("not a mapping", html)
-        self.assertRegex(html, r"Fictional erasure[^<]*; matched [^<]*\(statement\)")
+        self.assertRegex(html, r"Fictional erasure</span> <span class=\"muted\">[^<]*; matched [^<]*\(statement\)")
         self.assertNotRegex(html, r"(?i)<script")
 
     def test_an_excerpt_comes_from_the_pinned_source_not_another_source_of_the_target(self):
@@ -98,7 +99,7 @@ class RunViewTests(unittest.TestCase):
         run = self.runs / "run-20261025T000002Z"
         r.run(self.input, run)
         html = v.write_view(run).read_text()
-        self.assertIn("Article 1 — Fictional NEW title", html)
+        self.assertIn('Article 1, <span class="law">Fictional NEW title</span>', html)
         self.assertNotIn("OLD wording", html)
 
     def test_unverified_runs_are_refused(self):
@@ -172,26 +173,24 @@ class RunViewTests(unittest.TestCase):
         before = self.snapshot()
         html = v.write_view(self.run).read_text()
         self.assertEqual(self.snapshot(), before)
-        start, end = html.index('<section class="progress"'), html.index("</section>")
-        section = html[start:end]
-        self.assertLess(start, html.index('<div class="cards">'))
-        self.assertLess(html.index('<div class="banner">'), start)
+        start = html.index('<section id="review-progress"')
+        section = html[start:html.index("</section>", start)]
+        self.assertLess(html.index("Fictional data."), html.index('<section id="next-step"'))
+        self.assertLess(html.index('<section id="next-step"'), start)
+        self.assertLess(start, html.index('<section id="questions"'))
         stdout = io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
             self.assertEqual(main(["score", "--run", str(self.run), "--json"]), 0)
         card = m.parse_record(m.Scorecard, json.dumps(json.loads(stdout.getvalue())["scorecard"]))
         for item in card.dimensions:
-            label = s.LABELS[item.key]
+            self.assertIn(f'<th scope="row">{s.LABELS[item.key]}<', section)
             self.assertIn(f"{item.done} of {item.total} {s.UNITS[item.key]}", section)
-            self.assertIn(f'aria-label="{item.points} of 10 points"', section)
-            self.assertIn(label if item.key != "alignment" else label.upper(), section)
-        self.assertIn("0 of 11 families screened", section)
+            self.assertIn(f"<span>{item.points}/10</span>", section)
+        self.assertIn("0 of 11 legal families screened", section)
         self.assertIn("Record hygiene", section)
         self.assertIn(m.SCORE_NOTICE, section)
-        self.assertIn("▶ NEXT</b> Map or remap requirement-unmapped to a candidate obligation", section)
-        # The hero, five meter tiles, screening and hygiene each carry the fictional marker.
-        self.assertEqual(section.count('<span class="chip fiction">fictional data</span>'), 8)
-        self.assertEqual(section.count('class="tile focus"'), 1)
+        self.assertIn('<p class="lead">Map or remap requirement-unmapped to a candidate obligation</p>', html)
+        self.assertEqual(html.count("The next step is here"), 1)
         self.assertEqual(banned_words(section.replace("compliance conclusion", "")), [])
         self.assertNotIn("total", section.replace("not scored", "").replace("no total exists", "").lower())
         for forbidden in ("<script", "<img", "<svg", "<link", "url(", "http://", "https://", "src="):
@@ -230,12 +229,12 @@ class RunViewTests(unittest.TestCase):
         self.assertNotIn("http", page.replace("http-equiv", ""))
         self.assertIn('href="run-20261025T000000Z.html"', page)
         card = s.score(self.bundle)
-        # At a glance: one big number, the next step, one card per other meter, no detail blocks.
-        self.assertIn(f'<div class="big num">{card.dimensions[0].points}<small>/10</small></div>', page)
-        for item in card.dimensions[1:]:
-            self.assertIn(f'<div class="label">{s.LABELS[item.key]}</div>', page)
-        self.assertIn("Next step", page)
-        self.assertIn("Fictional sample data", page)
+        # At a glance: the next step, then every meter as a row of one register, no detail blocks.
+        for item in card.dimensions:
+            self.assertIn(f'<th scope="row">{s.LABELS[item.key]}<', page)
+            self.assertIn(f"{item.done} of {item.total} {s.UNITS[item.key]}", page)
+        self.assertLess(page.index("Next step"), page.index('class="register"'))
+        self.assertEqual(page.count("Fictional data."), 1)
         self.assertIn(s.NOTICE, page)
         self.assertNotIn("<details", page)
         self.assertNotIn("T00:00:00", page)
@@ -255,7 +254,7 @@ class RunViewTests(unittest.TestCase):
         run = self.runs / "run-20261026T000000Z"
         r.run(self.input, run)
         html = v.write_view(run).read_text()
-        section = html[html.index('<section class="progress"'):html.index("</section>")]
+        section = html[html.index('<section id="review-progress"'):html.index('<section id="questions"')]
         self.assertIn("&lt;b onclick=x&gt;method&lt;/b&gt;", section)
         self.assertNotIn("<b onclick", html)
 
@@ -265,8 +264,8 @@ class RunViewTests(unittest.TestCase):
         self.assertLess(questions, html.index("What needs attention"))
         unknown = next(fact for fact in m.scope_facts(self.bundle.declarations.scope) if fact.basis == "unknown")
         self.assertIn(f"<td>{unknown.key}</td>", html)
-        self.assertIn("<details open><summary>Requirements <span class=\"count\">", html)
-        self.assertIn("<details><summary>Legal families to screen <span class=\"count\">11</span>", html)
+        self.assertIn("<details class=\"group\" open><summary>Requirements <span class=\"count\">", html)
+        self.assertIn("<details class=\"group\"><summary>Legal families to screen <span class=\"count\">11</span>", html)
         self.assertNotRegex(html, r"(?i)<script|https?://")
 
     def test_comparison_names_change_types_and_obligations_not_raw_digests(self):
@@ -276,7 +275,7 @@ class RunViewTests(unittest.TestCase):
         from eu_compliance_guard import revalidation as rv
         successor = rv.run(self.input, self.runs / "run-20261025T000100Z", previous=self.run)
         html = v.render_html(successor)
-        self.assertIn('<span class="tag ">changed</span></td><td>requirement</td><td>requirement-example</td>', html)
+        self.assertIn('<td>requirement-example</td><td>requirement</td><td><span class="tag ">changed</span></td>', html)
         self.assertIn("<code>obligation-example</code>", html)
         full = next(item.after for item in successor.comparison.changes if item.after)
         self.assertIn(f'title="{full}"', html)
@@ -293,8 +292,8 @@ class RunViewTests(unittest.TestCase):
         bundle = r.run(self.input, self.runs / "run-20261025T000300Z")
         html = v.render_html(bundle)
         obligations = html[html.index("<h2>Candidate obligations</h2>"):html.index("<h2>Official-source retrieval</h2>")]
-        self.assertIn("source-example — Fictional section 1 (proposal)", obligations)
-        self.assertIn("target-example — Fictional section 2 (draft_guidance)", obligations)
+        self.assertIn("source-example, Fictional section 1 (proposal)", obligations)
+        self.assertIn("target-example, Fictional section 2 (draft_guidance)", obligations)
         attempt = m.SourceAttempt.model_validate({
             "id": "attempt-ui", "source_target_id": "target-example", "intended_url": "https://example.invalid/a",
             "publisher": "Fictional fixture authority", "intended_type": "engineering_practice", "language": "en",
@@ -327,6 +326,7 @@ class RunViewTests(unittest.TestCase):
                 retrieval = html[html.index("<h2>Official-source retrieval</h2>"):html.index("<h2>Eleven")]
                 self.assertEqual('<span class="tag ok">retrieved</span>' in retrieval, styled)
                 self.assertEqual('<span class="tag ok">same_bytes</span>' in retrieval, styled)
+                self.assertEqual("needs review: fictional-reason" in retrieval, not styled)
 
     def test_a_removed_historical_obligation_is_named_in_view_and_report(self):
         payload = json.loads(self.input.read_text())
@@ -345,6 +345,117 @@ class RunViewTests(unittest.TestCase):
         report = (self.runs / "run-20261025T000200Z" / "report.md").read_text()
         freshness = report[report.index("Historical claim freshness"):report.index("## Declared scope")]
         self.assertIn("- Obligation id: obligation&#45;unmapped\n", freshness)
+
+    def test_a_fact_open_only_through_a_conflict_says_so(self):
+        payload = json.loads(self.input.read_text())
+        fact = next(item for item in payload["scope"]["roles"] if item["basis"] == "declared")
+        fact["conflicts"] = [next(item["id"] for item in payload["scope"]["roles"] if item is not fact)]
+        self.input.write_text(json.dumps(payload))
+        bundle = r.run(self.input, self.runs / "run-20261025T000400Z")
+        for html in (v.render_html(bundle), v.render_dashboard(bundle)):
+            self.assertIn("<td>declared, conflicting declarations</td>", html)
+
+    def test_attention_keeps_every_gap_whole(self):
+        gaps = ["Requirement req-a: first & open.", "Requirement req-a: second.", "Source target target-b: third.",
+                "Fictional note: a sentence with its own colon."]
+        html = v._attention(gaps)
+        self.assertEqual(html.count("<code>req-a</code>"), 1)
+        for text in ("first &amp; open.", "second.", "<code>target-b</code>", "third.", gaps[3]):
+            self.assertIn(text, html)
+
+    def test_a_dashboard_with_many_questions_counts_the_rest(self):
+        payload = json.loads(self.input.read_text())
+        template = next(item for item in payload["scope"]["roles"] if item["basis"] == "assumed")
+        payload["scope"]["roles"] = [dict(template, id=f"fact-{number}", key=f"Question {number}") for number in range(20)]
+        payload["requirements"] = [dict(item, fact_refs=[]) for item in payload["requirements"]]
+        payload["applicability_decisions"] = []
+        self.input.write_text(json.dumps(payload))
+        bundle = r.run(self.input, self.runs / "run-20261025T000500Z")
+        page = v.render_dashboard(bundle)
+        total = len(v._open_facts(bundle))
+        self.assertIn(f"{total - v.DASHBOARD_QUESTIONS} more are in the full report.", page)
+        self.assertEqual(v.render_html(bundle).count("<td>Question "), 20)
+
+    def test_a_real_run_is_never_called_fictional_and_an_empty_one_still_reads(self):
+        payload = json.loads(self.input.read_text())
+        for key in ("requirements", "obligations", "applicability_decisions", "evidence", "evidence_reviews", "sources",
+                    "source_reviews", "source_targets", "controls", "family_screenings"):
+            payload[key] = []
+        payload["synthetic"] = False
+        for value in payload["scope"].values():
+            if isinstance(value, list):
+                value.clear()
+        self.input.write_text(json.dumps(payload))
+        bundle = r.run(self.input, self.runs / "run-20261025T000600Z")
+        for html in (v.render_html(bundle), v.render_dashboard(bundle)):
+            self.assertNotIn("Fictional data", html)
+            self.assertIn("Nothing declared: 0 of 0 requirements supported", html)
+        self.assertIn("No requirements declared: a coverage gap.", v.render_html(bundle))
+
+
+def contrast(one: str, two: str) -> float:
+    """WCAG 2 contrast ratio of two #rrggbb colours."""
+    def luminance(colour: str) -> float:
+        parts = [int(colour[index:index + 2], 16) / 255 for index in (1, 3, 5)]
+        red, green, blue = (part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4 for part in parts)
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    low, high = sorted((luminance(one), luminance(two)))
+    return (high + 0.05) / (low + 0.05)
+
+
+class SharedStyleTests(unittest.TestCase):
+    def test_every_text_colour_meets_wcag_aa_in_both_schemes(self):
+        self.assertEqual(set(v.LIGHT), set(v.DARK))
+        for scheme in (v.LIGHT, v.DARK):
+            for name in ("fg", "muted", "accent", "warn", "bad"):
+                for ground in ("bg", "fill"):
+                    with self.subTest(name=name, ground=ground, scheme=scheme["bg"]):
+                        self.assertGreaterEqual(contrast(scheme[name], scheme[ground]), 4.5)
+            self.assertGreaterEqual(contrast(scheme["warn"], scheme["warnbg"]), 4.5)
+
+
+class GraphPageTests(unittest.TestCase):
+    def graph(self, files: dict[str, str]) -> m.ProjectGraph:
+        temporary = tempfile.TemporaryDirectory(prefix="eucg-graph-page-")
+        self.addCleanup(temporary.cleanup)
+        for name, text in files.items():
+            (Path(temporary.name) / name).write_text(text)
+        return g.build_graph(Path(temporary.name))
+
+    def test_links_reach_a_row_and_every_limit_is_stated(self):
+        project = self.graph({"many.py": "".join(f"def handle_{number}(email):\n    return openai.complete(email)\n"
+                                                 for number in range(210))})
+        html = graph_view.render(project.model_copy(update={"omitted_nodes": 7, "omitted_edges": 9}))
+        rows = set(re.findall(r' id="([^"]+)"', html))
+        self.assertEqual(set(re.findall(r'href="#([^"]+)"', html)) - rows, set())
+        self.assertIn("60 more functions are left out here", html)
+        self.assertIn(f"Only the first {g.MAX_FLOWS} data flows are listed.", html)
+        self.assertIn("7 definitions and 9 links are left out", html)
+
+    def test_a_cut_name_is_marked_and_kept_whole_in_the_table(self):
+        name = "fictional_" * 6 + "end"
+        html = graph_view.render(self.graph({"a.py": f"def {name}(email):\n    return openai.complete(email)\n"}))
+        self.assertIn(f"…{name[1 - graph_view.NAME_CHARS:]}</text>", html)
+        self.assertIn(f"<td><code>{name}</code></td>", html)
+
+    def test_no_line_passes_behind_a_box_it_does_not_touch(self):
+        width, height = graph_view.BOX_WIDTH, graph_view.BOX_HEIGHT
+        grid = [(1 + column * graph_view.COLUMN_WIDTH, 34 + row * graph_view.ROW) for column in range(4) for row in range(4)]
+        for source in grid:
+            for target in grid:
+                if source == target:
+                    continue
+                points = [tuple(map(int, pair.split(","))) for pair in graph_view._route(*source, *target).split(" ")]
+                for (x1, y1), (x2, y2) in zip(points, points[1:]):
+                    for step in range(1, 40):
+                        x, y = x1 + (x2 - x1) * step / 40, y1 + (y2 - y1) * step / 40
+                        self.assertFalse(any(left < x < left + width and top < y < top + height for left, top in grid),
+                                         (source, target, points))
+
+    def test_an_empty_project_has_no_empty_picture(self):
+        html = graph_view.render(self.graph({}))
+        self.assertNotIn("<svg", html)
+        self.assertIn("That is not evidence that none exists.", html)
 
 
 if __name__ == "__main__":
