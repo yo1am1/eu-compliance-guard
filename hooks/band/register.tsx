@@ -380,7 +380,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
           <Text dimColor>EU Compliance Guard</Text>
-          <Text dimColor>{action ?? status}</Text>
+          <Text dimColor>{action === null ? status : scores ? `${statusWord(scores)}. ${action}` : action}</Text>
           {fictional}
           {fold}
         </Box>

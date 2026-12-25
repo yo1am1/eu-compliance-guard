@@ -444,7 +444,7 @@ test('the band is two rows with the state, the next step and few buttons', async
   expect(score?.slice(-6)).toEqual(['score', '--run', RUN, '--json', '--top', '3'])
   expect(score).not.toContain('--against')
   await ui.press({ key: 'fold' })
-  expect(await ui.find({ type: 'Text', text: 'Next: Confirm the age' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'In review. Next: Confirm the age' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Fictional data' })).toBeDefined()
   await ui.unmount()
 })
@@ -479,6 +479,18 @@ test('the panel says why a run needs attention', async ($, on) => {
   expect(await band.find({ key: 'audit' })).toBeDefined()
   expect(await band.find({ key: 'next' })).toBeUndefined()
   await band.unmount()
+})
+
+test('the folded band still says that a run needs attention', async ($, on) => {
+  const card = { ...(SYNTHETIC_CARD as any), status: 'needs_attention', attention: [{ key: 'evidence_changed', count: 2 }] }
+  host(on, { next: JSON.stringify({ ...JSON.parse(SCORE), scorecard: card }) })
+  await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await eventually(() => ui.find({ key: 'fold' }))).toBeDefined()
+  expect(await eventually(() => ui.find({ type: 'Text', text: /^Needs attention/ }))).toBeDefined()
+  await ui.press({ key: 'fold' })
+  expect(await ui.find({ type: 'Text', text: 'Needs attention. Next: Confirm the age' })).toBeDefined()
+  await ui.unmount()
 })
 
 test('a step that no open requirement waits for says nothing about unblocking', async ($, on) => {
