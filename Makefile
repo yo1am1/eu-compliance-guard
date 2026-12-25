@@ -1,3 +1,6 @@
+# The tool refuses paths through symbolic links, and on macOS $TMPDIR is one (/var -> /private/var).
+export TMPDIR := $(shell cd "$${TMPDIR:-/tmp}" && pwd -P)
+
 .PHONY: check contracts plugin-check verify-hosts eval e2e semantic-check readme-images
 check:
 	uv run --locked python -m unittest discover -s tests -v

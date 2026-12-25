@@ -18,7 +18,7 @@ import tempfile
 import demo_project
 
 REPO = Path(__file__).resolve().parents[1]
-WORK = Path(tempfile.mkdtemp(prefix="eucg-e2e-"))
+WORK = Path(tempfile.mkdtemp(prefix="eucg-e2e-")).resolve()  # macOS: $TMPDIR is behind a symlink
 PY = sys.executable
 ENV = {**os.environ, "XDG_STATE_HOME": str(WORK / "state"), "XDG_CONFIG_HOME": str(WORK / "config")}
 ENV.pop("EUCG_SEMANTIC", None)
