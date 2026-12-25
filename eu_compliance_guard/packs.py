@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import files, lawlock, models as m, revalidation as r, signing
 from .errors import CodedError
-from .notice import LEGAL_NOTICE
+from .notice import LEGAL_NOTICE, counted
 
 NAMESPACE = "eucg-pack"
 STARTERS = Path(__file__).resolve().parent / "starter_packs"
@@ -203,8 +203,8 @@ def format_import(result: dict) -> str:
     added = result["added"]
     lines = [f"Pack {result['pack']} revision {result['revision']} ("
              + (f"signed by {signing.shown(result['signed_by'])}" if result["signed_by"] else "UNSIGNED, imported on request") + ")",
-             f"- added {len(added['obligations'])} obligation(s): {', '.join(added['obligations']) or 'none'}",
-             f"- added {len(added['source_targets'])} source target(s): {', '.join(added['source_targets']) or 'none'}"]
+             f"- added {counted(len(added['obligations']), 'obligation')}: {', '.join(added['obligations']) or 'none'}",
+             f"- added {counted(len(added['source_targets']), 'source target')}: {', '.join(added['source_targets']) or 'none'}"]
     if result["law_mismatches"]:
         lines.append("- the pack was reviewed against different text of: " + ", ".join(result["law_mismatches"])
                      + "; read those articles again before relying on it")

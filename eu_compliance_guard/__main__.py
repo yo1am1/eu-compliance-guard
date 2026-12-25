@@ -26,7 +26,7 @@ _ERROR_CODES = {
     "unknown-id": "the declarations hold no record with that ID; look it up there",
     "unreviewed-decision": "only a decision with a recorded result and a named reviewer can be signed",
     "bad-principal": "give --principal as one name without spaces, as in the allowed-signers file",
-    "signing-failed": "ssh-keygen must be installed and able to use the key given with --key",
+    "signing-failed": "ssh-keygen must be installed and working; when signing, check the key given with --key",
     "pack-conflict": "a different record already has an ID from the pack; compare the two and rename one",
     "unsigned-pack": "check the signature with --allowed-signers, or pass --unsigned",
     "bad-signature": "the pack's signature is missing or does not verify; `pack verify` says which",
@@ -70,7 +70,9 @@ class _Parser(argparse.ArgumentParser):
         for action in self._actions:
             name = "/".join(action.option_strings) or action.metavar or action.dest
             if message.startswith(f"argument {name}: "):
-                return f"{name} is not valid here; "
+                if not action.option_strings:
+                    return "unknown command; " if name == "COMMAND" else f"{name} is not valid; "
+                return f"{name} needs a value, or its value is not valid; "
         return ""
 
     def print_help(self, file=None) -> None:
@@ -445,6 +447,7 @@ def _check(args) -> int:
 def _lawlock(args) -> int:
     from pathlib import Path
     from . import lawlock
+    from .notice import counted
     from .revalidation import load_input
     default = Path(args.input).parent / lawlock.LOCK_NAME
 
@@ -455,8 +458,11 @@ def _lawlock(args) -> int:
         return built, lawlock.impact(lawlock.read(args.lock or default), built, load_input(args.input))
     built, result = _try(work, args.command + "-failed", args.command + " failed")
     if args.command == "lock":
-        _emit_text(f"{result}: {len(built.entries)} act(s), "
-                   f"{sum(len(item.articles) for item in built.entries)} provision(s) locked from run {built.run_id}.")
+        declared = _try(lambda: load_input(args.input), "lock-failed", "lock failed")
+        missing = sorted({target.id for target in declared.source_targets} - {entry.target_id for entry in built.entries})
+        _emit_text(f"{result}: {counted(len(built.entries), 'act')}, "
+                   f"{counted(sum(len(item.articles) for item in built.entries), 'provision')} locked from run {built.run_id}."
+                   + (f" Not locked, no readable article text: {', '.join(missing)}." if missing else ""))
         return 0
     _show(args.json, result, lawlock.format_impact)
     return 1 if args.strict and result["obligations"] else 0
@@ -562,14 +568,15 @@ def _cite_check(args) -> int:
 
 def _pack(args) -> int:
     from . import packs
+    from .notice import counted
 
     def work():
         """(text, JSON result or None) of one pack subcommand."""
         if args.pack_command == "build":
             built = packs.build(args.input, args.id, args.title, args.obligation, args.revision, args.lock, args.status)
             path = packs.write(built, args.output)
-            return (f"{path}: pack {built.id} revision {built.revision} ({built.status}), {len(built.obligations)} "
-                    f"obligation(s), {len(built.source_targets)} source target(s). Sign it with pack sign after review."), None
+            return (f"{path}: pack {built.id} revision {built.revision} ({built.status}), "
+                    f"{counted(len(built.obligations), 'obligation')}, {counted(len(built.source_targets), 'source target')}. Sign it with pack sign after review."), None
         if args.pack_command == "sign":
             return f"{packs.sign(args.pack, args.key, args.principal)}: pack signed by {args.principal}.", None
         if args.pack_command == "starters":
@@ -681,9 +688,9 @@ def _score(args) -> int:
         run = _run_dir(args)
         bundle = verify_run(run)
         card = scorecard.score(bundle, verify_run(args.against) if args.against is not None else None)
-        return run, card, nextstep.next_steps(bundle, args.top) if args.json else []
-    run, card, steps = _try(work, "score-failed", "score failed")
-    _show(args.json, {"run": run, "scorecard": card.model_dump(mode="json"), "steps": steps}, scorecard.format_text(card))
+        return run, card, nextstep.next_steps(bundle, args.top) if args.json else [], bundle.declarations
+    run, card, steps, declared = _try(work, "score-failed", "score failed")
+    _show(args.json, {"run": run, "scorecard": card.model_dump(mode="json"), "steps": steps}, scorecard.format_text(card, declared))
     return 0
 
 

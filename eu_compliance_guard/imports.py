@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import files, models as m, prcheck, revalidation as r
 from .errors import CodedError
+from .notice import counted
 
 FORMAT = "eucg-import-v1"
 KINDS = ("wec", "sarif")
@@ -150,7 +151,7 @@ def import_file(declarations: str | os.PathLike, path: str | os.PathLike, kind: 
 def format_summary(summary: dict) -> str:
     lines = [f"{summary['title']} (untrusted tool output, {summary['digest']})"]
     for key, value in summary["concepts"].items():
-        lines.append(f"- {value['label']}: {value['count']} item(s)")
+        lines.append(f"- {value['label']}: {counted(value['count'], 'item')}")
         lines.extend(f"    {example}" for example in value["examples"])
     lines.extend(f"- {note}" for note in summary["notes"])
     if not summary["concepts"]:

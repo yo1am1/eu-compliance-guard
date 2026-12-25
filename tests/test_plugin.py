@@ -122,7 +122,7 @@ class PluginLayoutTests(unittest.TestCase):
     def test_commands_in_skills_exist_with_their_options(self):
         import io
         from contextlib import redirect_stdout
-        from eu_compliance_guard.__main__ import main
+        from eu_compliance_guard.__main__ import _HANDLERS, main
 
         def usage(*command: str) -> str:
             out = io.StringIO()
@@ -130,7 +130,7 @@ class PluginLayoutTests(unittest.TestCase):
                 main([*command, "--help"])
             return out.getvalue()
 
-        commands = usage().split("{", 1)[1].split("}", 1)[0].replace("\n", "").split(",")
+        commands = list(_HANDLERS)
         checked = set()
         for name in SKILLS:
             # Odd parts of the text split at backquotes are its code spans and blocks.

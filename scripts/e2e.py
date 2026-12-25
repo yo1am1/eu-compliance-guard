@@ -120,7 +120,7 @@ expect("revalidate with a predecessor", run("revalidate", "--input", DECL, "--ou
 expect("score against the previous run", run("score", "--against", R1), notice=True)
 
 # --- law lock, impact, timeline, citations
-expect("lock", run("lock"), has=["2 act(s)", "locked from run"])
+expect("lock", run("lock"), has=["2 acts", "locked from run"])
 expect("impact: nothing changed", run("impact", "--strict"), has=["No locked article changed"])
 timeline = expect("timeline", run("timeline"), has=["2018-05-25", "2003-10-31", "not reflected unless that version includes it"], lacks=["2002-03-07"], notice=True)
 cite = expect("cite-check finds the wrong citations", run("cite-check", "-", stdin=CITED), code=1,
@@ -199,7 +199,7 @@ check("imports are owner-only", all(os.stat(p).st_mode & 0o077 == 0 for p in (PR
 
 # --- packs: build, sign, verify, import elsewhere
 PACK = WORK / "fitbox.pack.json"
-expect("pack build", run("pack", "build", "--id", "pack-fitbox", "--title", "Fitbox", "--obligation", "obligation-gdpr-erasure", "--output", PACK), has=["1 obligation(s)"])
+expect("pack build", run("pack", "build", "--id", "pack-fitbox", "--title", "Fitbox", "--obligation", "obligation-gdpr-erasure", "--output", PACK), has=["1 obligation,"])
 expect("pack sign", run("pack", "sign", PACK, "--key", WORK / "key", "--principal", "reviewer@example.invalid"))
 expect("pack verify", run("pack", "verify", PACK, "--allowed-signers", WORK / "allowed"), has=["valid"])
 PACK.write_text(PACK.read_text().replace("Fitbox", "Fitbox!"))
@@ -236,7 +236,7 @@ def shell(script):
     return done.returncode, done.stdout, done.stderr
 
 
-expect("README quick start: init and the draft pack", shell(start), has=["added 13 obligation(s)"])
+expect("README quick start: init and the draft pack", shell(start), has=["added 13 obligations"])
 shop_file = SHOP / ".eu-compliance-guard/declarations.json"
 shop = json.loads(shop_file.read_text())
 shop["requirements"].append(json.loads(example))

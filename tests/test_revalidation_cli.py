@@ -120,9 +120,10 @@ class RevalidationCliTests(unittest.TestCase):
     def test_argument_errors_name_our_own_arguments_only(self):
         for arguments, expected in (
                 ([], "missing COMMAND; see eu-compliance-guard --help"),
-                (["PRIVATE-SECRET"], "COMMAND is not valid here; see eu-compliance-guard --help"),
+                (["PRIVATE-SECRET"], "unknown command; see eu-compliance-guard --help"),
                 (["sign", "--key", "PRIVATE-SECRET"], "missing --decision, --principal; see eu-compliance-guard sign --help"),
-                (["next", "--top", "PRIVATE-SECRET"], "--top is not valid here; see eu-compliance-guard next --help"),
+                (["next", "--top", "PRIVATE-SECRET"], "--top needs a value, or its value is not valid; see eu-compliance-guard next --help"),
+                (["check", "--input"], "--input needs a value, or its value is not valid; see eu-compliance-guard check --help"),
                 (["check", "PRIVATE-SECRET"], "see eu-compliance-guard --help"),
                 (["pack", "import", "PRIVATE-SECRET"],
                  "missing one of --allowed-signers --unsigned; see eu-compliance-guard pack import --help")):
