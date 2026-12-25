@@ -94,8 +94,8 @@ def page(title: str, body: list[str], closing: str, css: str = "") -> str:
 
 def fiction(synthetic: bool) -> str:
     """Said once per page, at the top, for a synthetic project."""
-    return ('<p class="fiction"><strong>Fictional data.</strong> This project is a synthetic example: everything on this page '
-            "is fictional and establishes no real legal duty.</p>") if synthetic else ""
+    return ('<p class="fiction"><strong>Fictional data.</strong> This project holds synthetic declarations: every conclusion '
+            "on this page is fictional and establishes no real legal duty.</p>") if synthetic else ""
 
 
 class ViewError(CodedError):
@@ -212,22 +212,20 @@ def _basis(fact: m.Fact) -> str:
     return fact.basis + (", conflicting declarations" if fact.conflicts else "")
 
 
-def _unblocks(count: int) -> str:
-    return f"unblocks {count} open requirement{'' if count == 1 else 's'}"
-
-
 def _command(step: dict) -> str:
     return f'<p><code>{escape(step["command"])}</code></p>' if step["command"] else ""
 
 
-def _next_step(card: m.Scorecard, steps: list[dict]) -> str:
+def _next_step(card: m.Scorecard, steps: list[dict], declared: m.RevalidationInput) -> str:
     """The one next action: the only text on the page set in the accent colour besides links."""
     if card.next_step is None or not steps:
         return section("next-step", "Next step", "<p>No recorded step is open. That is not a compliance conclusion.</p>")
+    title, action = scorecard.step_title(card.next_step, declared), steps[0]["action"]
+    if action.startswith(title):  # the same words again, with a little more
+        title, action = action.removesuffix("."), ""
     return section("next-step", "Next step",
-                   f'<p class="lead">{escape(scorecard.step_title(card.next_step))}</p>'
-                   f'<p>{escape(steps[0]["action"])}</p>{_command(steps[0])}'
-                   f'<p class="muted">{_unblocks(steps[0]["unblocks"]).capitalize()}.</p>')
+                   f'<p class="lead">{escape(title)}</p>' + (f"<p>{escape(action)}</p>" if action else "") + f'{_command(steps[0])}'
+                   f'<p class="muted">{nextstep.unblocks_text(steps[0]["unblocks"]).capitalize()}.</p>')
 
 
 def _to_do(steps: list[dict]) -> str:
@@ -524,7 +522,7 @@ def render_html(bundle: m.RevalidationBundle, contents: dict[str, bytes] | None 
         f"<header><h1>Review report: {escape(bundle.project_id)}</h1>",
         fiction(bundle.synthetic) or '<p class="muted">Recorded declarations and self-attested reviews. Not a compliance verdict.</p>',
         _record(bundle, card), "</header>",
-        _next_step(card, steps),
+        _next_step(card, steps, bundle.declarations),
         '<nav class="contents" aria-labelledby="contents"><h2 id="contents">Contents</h2><ul>'
         + ('<li><a href="#to-do">To do after that</a> <span class="count">' + str(len(steps) - 1) + "</span></li>" if to_do else "")
         + f'<li><a href="#review-progress">Review progress</a></li>{contents_list}</ul></nav>',
@@ -561,7 +559,7 @@ def render_dashboard(bundle: m.RevalidationBundle, card: m.Scorecard | None = No
         f"<header><h1>Review progress: {escape(bundle.project_id)}</h1>",
         f'<p>{_status(card)}. <span class="muted">Run ended {escape(_ended(bundle.run.ended_at))}.</span>{link}</p>',
         fiction(bundle.synthetic), "</header>",
-        _next_step(card, steps),
+        _next_step(card, steps, bundle.declarations),
         section("meters", "Meters", _register(card, detailed=False), card.notice),
         _to_do(steps),
         section("questions", "Questions for the owner", asked) if questions else "",
