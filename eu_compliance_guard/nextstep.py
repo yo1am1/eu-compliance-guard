@@ -14,6 +14,7 @@ from . import models as m, sources
 from .grounding import not_observable
 from .revalidation import RevalidationError
 
+
 class NoRun(LookupError):
     def __init__(self, code: str):
         self.code = code
@@ -22,11 +23,39 @@ class NoRun(LookupError):
 
 # Earlier kinds unblock later ones (facts feed decisions, reviewed text feeds provisions).
 KINDS = get_args(m.NextStepKind)
+SOURCE_TOPICS = {topic: topic.replace("_", " ") for topic in get_args(m.SourceReviewTopic)} | {
+    "amendments_repeal": "amendments and repeal", "application_transition_dates": "application and transition dates"}
+MISSING_NOTE = "source note missing: "
+
+
+def one_line(text: str) -> str:
+    """Declared text for one line of output: control, bidi and line-break characters become spaces."""
+    return " ".join("".join(char if char.isprintable() else " " for char in text).split())
+
+
+def unblocks_text(count: int) -> str:
+    if count == 0:
+        return "unblocks no open requirement by itself"
+    return f"unblocks {count} open requirement{'' if count == 1 else 's'}"
+
+
+def _source_problems(problems: list[str]) -> str:
+    """The recorded problems of one source, its missing review notes named in one phrase, and a
+    reviewer's own gap text noted, never repeated."""
+    missing = [SOURCE_TOPICS.get(topic := item.removeprefix(MISSING_NOTE), topic)
+               for item in problems if item.startswith(MISSING_NOTE)]
+    named = [item for item in problems if not item.startswith((MISSING_NOTE, "source review gap: "))]
+    if missing:
+        listed = " and ".join(filter(None, [", ".join(missing[:-1]), missing[-1]]))
+        named.append("the source review has no notes on " + ("any of its seven topics" if len(missing) == len(SOURCE_TOPICS) else listed))
+    if any(item.startswith("source review gap: ") for item in problems):
+        named.append("the source review's own recorded gaps")
+    return "; ".join(named)
 
 
 def _step(kind: str, subject: str, unblocks: set[str], action: str, command: str | None = None) -> dict:
     return {"kind": kind, "subject": subject, "unblocks": len(unblocks), "requirements": sorted(unblocks),
-            "action": action, "command": command}
+            "action": one_line(action), "command": command}
 
 
 def next_steps(bundle: m.RevalidationBundle, top: int = 3) -> list[dict]:
@@ -73,20 +102,18 @@ def next_steps(bundle: m.RevalidationBundle, top: int = 3) -> list[dict]:
     if missing:
         unblocks = set().union(*(citing(target.id) for target in missing))
         steps.append(_step("retrieve", "", unblocks,
-                           f"Retrieve the official text of {len(missing)} declared source target(s) so provisions can be read.",
+                           f"Retrieve the official text of {len(missing)} declared source target{'' if len(missing) == 1 else 's'} "
+                           "so provisions can be read.",
                            "eu-compliance-guard revalidate --fetch-official --input <declarations> --output <new run>"))
     # A selected source with open gaps blocks every open requirement that cites it. The run records
-    # them as "Source <id>: <problem>"; a reviewer's own gap text is noted, never repeated.
+    # them as "Source <id>: <problem>".
     for item in declared.sources:
         prefix = f"Source {item.source.id}: "
         problems = [gap.removeprefix(prefix) for gap in bundle.gaps if gap.startswith(prefix)]
-        named = [problem for problem in problems if not problem.startswith("source review gap: ")]
-        if len(named) < len(problems):
-            named.append("the source review's own recorded gaps")
         blocked = citing(item.target_id)
-        if named and blocked:
+        if problems and blocked:
             steps.append(_step("source", item.target_id, blocked,
-                               f"Resolve the open gaps of source {item.source.id} ({item.target_id}): {'; '.join(named)}."))
+                               f"Resolve the open gaps of source {item.source.id} ({item.target_id}): {_source_problems(problems)}."))
 
     relied: dict[str, set[str]] = {}
     for requirement in requirements:
@@ -101,16 +128,17 @@ def next_steps(bundle: m.RevalidationBundle, top: int = 3) -> list[dict]:
     for fact in {item.id: item for item in m.scope_facts(declared.scope)}.values():
         # `ground --apply` refuses organisational facts, so only technical ones are sent there.
         observable = fact.id not in unobservable
+        name = f'"{one_line(fact.key)}"'
         ask = f"ask {fact.owner or 'the project owner'}."
         if m.open_fact(fact):
             steps.append(_step("fact", fact.id, relied.get(fact.id, set()),
-                               f"Confirm '{fact.key}' (now {fact.basis}{', with conflicting declarations' if fact.conflicts else ''})"
+                               f"Confirm {name} (now {fact.basis}{', with conflicting declarations' if fact.conflicts else ''})"
                                + (": look for code evidence." if observable else ": " + ask),
                                "eu-compliance-guard ground" if observable else None))
         elif any(identity not in ready for identity in fact.evidence_ids):
             steps.append(_step("fact", fact.id, relied.get(fact.id, set()),
-                               f"Ground '{fact.key}' again: its pinned evidence changed or is missing." if observable
-                               else f"Confirm '{fact.key}' again: its pinned evidence changed or is missing; " + ask,
+                               f"Ground {name} again: its pinned evidence changed or is missing." if observable
+                               else f"Confirm {name} again: its pinned evidence changed or is missing; " + ask,
                                "eu-compliance-guard ground" if observable else None))
 
     recorded = {item.obligation.id: item for item in declared.applicability_decisions}
@@ -121,7 +149,7 @@ def next_steps(bundle: m.RevalidationBundle, top: int = 3) -> list[dict]:
         own = recorded.get(obligation)
         if own is None or own.applicability == "unresolved":
             pins = obligations[obligation].source_provisions if obligation in obligations else []
-            where = ", ".join(pin.locator for pin in pins[:2])
+            where = ", ".join(pin.locator for pin in pins[:2]) + (f" and {len(pins) - 2} more" if len(pins) > 2 else "")
             steps.append(_step("applicability", obligation, mapped,
                                f"Record whether {obligation} applies" + (f" after reading {where}." if where else ".")))
             continue
@@ -166,7 +194,7 @@ def next_steps(bundle: m.RevalidationBundle, top: int = 3) -> list[dict]:
     unscreened = [item.family for item in bundle.family_screenings if item.applicability == "unresolved"]
     if unscreened:
         steps.append(_step("family", "", set(),
-                           f"Screen {len(unscreened)} legal families (applicable or not applicable)."))
+                           f"Screen {len(unscreened)} legal famil{'y' if len(unscreened) == 1 else 'ies'} (applicable or not applicable)."))
 
     steps.sort(key=lambda step: (-step["unblocks"], KINDS.index(step["kind"]), step["subject"]))
     return steps[:top]
@@ -177,7 +205,8 @@ def format_steps(steps: list[dict]) -> str:
         return "No recorded step is open. That is not a compliance conclusion."
     lines = []
     for number, step in enumerate(steps, 1):
-        lines.append(f"{number}. {step['action']} Unblocks {step['unblocks']} open requirement(s).")
+        unblocks = unblocks_text(step["unblocks"])
+        lines.append(f"{number}. {step['action']} {unblocks[0].upper()}{unblocks[1:]}.")
         if step["command"]:
             lines.append(f"   {step['command']}")
     lines.append("Workflow guidance from the recorded run; not a compliance verdict.")
