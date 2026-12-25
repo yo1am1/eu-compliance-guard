@@ -231,6 +231,19 @@ class GroundingTests(unittest.TestCase):
             g.ground(self.declarations)
         self.assertEqual(read.call_count, 1)
 
+    def test_a_long_list_of_flows_is_cut_in_text_and_says_so(self):
+        (self.project / "app/many.py").write_text("".join(f"def ask{n}(email):\n    openai.complete(email)\n" for n in range(30)))
+        report = g.ground(self.declarations)
+        uncovered = len(report["flows"])
+        text = g.format_ground(report)
+        self.assertGreaterEqual(uncovered, 30)
+        self.assertEqual(text.count("personal_data → ai") + text.count("special_category → ai"), g.SHOWN_FLOWS)
+        self.assertIn(f"… and {uncovered - g.SHOWN_FLOWS} more; --json lists them", text)
+        self.assertNotIn("flows are kept", text)
+        with mock.patch("eu_compliance_guard.graph.MAX_FLOWS", 10):
+            text = g.format_ground(g.ground(self.declarations))
+        self.assertIn("Only the first 10 flows are kept", text)
+
     def test_only_files_the_project_wrote_are_read(self):
         for path in ("app/main.py", "Dockerfile", ".env.example", "web/page.TSX", "web/store.mts", "package.json", "docs/a.md"):
             self.assertTrue(g.is_project_file(path), path)

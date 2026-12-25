@@ -542,6 +542,9 @@ def ground(path: str | os.PathLike, top: int = 3) -> dict:
             "facts": results, "undeclared": undeclared, "flows": flows}
 
 
+SHOWN_FLOWS = 25  # in text; the most reliable and shortest come first
+
+
 def format_ground(report: dict) -> str:
     lines = [f"indexed {report['files']} files under the files root ({report['skipped']} skipped)"]
     if report["full"]:
@@ -565,11 +568,15 @@ def format_ground(report: dict) -> str:
         lines.append("\npossible touchpoints no fact covers:")
         for item in report["undeclared"]:
             lines.append(f"  {item['label']} ({item['count']}): " + " | ".join(item["examples"]))
-    uncovered = [flow for flow in report.get("flows", []) if not flow["covered"]]
+    uncovered = [flow for flow in report["flows"] if not flow["covered"]]
     if uncovered:
         lines.append("\ndata flows no fact covers (possible paths from static parsing):")
-        from .graph import describe_flow
-        lines += [f"  {describe_flow(flow)}" for flow in uncovered]
+        from .graph import MAX_FLOWS, describe_flow
+        lines += [f"  {describe_flow(flow)}" for flow in uncovered[:SHOWN_FLOWS]]
+        if len(uncovered) > SHOWN_FLOWS:
+            lines.append(f"  … and {len(uncovered) - SHOWN_FLOWS} more; --json lists them")
+        if len(report["flows"]) == MAX_FLOWS:
+            lines.append(f"  Only the first {MAX_FLOWS} flows are kept; there may be more.")
     lines.append("\nCandidates are search results, not findings. Confirm each before --apply; no output is a compliance conclusion.")
     return "\n".join(lines)
 
