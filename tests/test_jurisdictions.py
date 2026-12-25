@@ -13,7 +13,7 @@ class UkVersionTests(unittest.TestCase):
         self.assertFalse(j.uk_version(None, "https://www.legislation.gov.uk/ukpga/2018/12/enacted/data.xht")["consolidated"])
         self.assertEqual(j.uk_version("http://www.legislation.gov.uk/id/eur/2016/679")["id"], "eur/2016/679")
         self.assertIsNone(j.uk_version(None, "https://example.invalid/ukpga/2018/12"))  # only the official host
-        for bad in ("ukpga/18/12", "nonsense/2018/12", "ukpga/2018", "ukpga/2018/x", ""):
+        for bad in ("ukpga/18/12", "nonsense/2018/12", "ukpga/2018", "ukpga/2018/x", "", "https://[bad/ukpga/2018/12"):
             self.assertIsNone(j.uk_version(bad), bad)
 
     def test_version_dispatches_by_jurisdiction(self):
