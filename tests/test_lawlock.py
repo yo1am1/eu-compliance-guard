@@ -50,7 +50,7 @@ class LawLockTests(unittest.TestCase):
         self.assertEqual(lawlock.to_bytes(lawlock.build(run)), lawlock.to_bytes(lock))
         code, out = self.cli("lock", "--input", self.input, "--run", run)
         self.assertEqual(code, 0)
-        self.assertIn("2 provision(s) locked", out)
+        self.assertIn("2 provisions locked", out)
         path = self.root / "eu-law.lock"
         self.assertEqual(lawlock.read(path), lock)
         self.assertEqual(path.read_bytes(), lawlock.to_bytes(lock))
@@ -105,6 +105,61 @@ class LawLockTests(unittest.TestCase):
                                               "changed": [], "added": [], "removed": []}])
         self.assertEqual(report["obligations"], [])
         self.assertIn("(version not recorded → v2): same articles", lawlock.format_impact(report))
+
+    def test_a_change_far_into_a_long_article_is_found(self):
+        long = " ".join(f"({n}) the fictional controller shall keep fictional record {n};" for n in range(1000))
+        self.assertGreater(len(long), 40000)
+        lock = lawlock.build(self.run_with(act(long + " final words."), "run-1"))
+        newer = lawlock.build(self.run_with(act(long + " changed final words."), "run-2"))
+        report = lawlock.impact(lock, newer, r.load_input(self.input))
+        self.assertEqual(report["changes"][0]["changed"], ["Article 1"])
+        self.assertEqual([item["obligation"] for item in report["obligations"]], ["obligation-example", "obligation-unmapped"])
+
+    def test_a_2_6_1_lock_is_readable_and_its_cut_article_is_no_law_change(self):
+        long = " ".join(f"({n}) the fictional controller shall keep fictional record {n};" for n in range(1000))
+        new = lawlock.build(self.run_with(act(long), "run-1"))
+        # 2.6.1 digested the title and the first 20,000 characters; the short Article 2 is digested as before.
+        title = "Fictional review records"
+        (first, second), entry = new.entries[0].articles, new.entries[0]
+        self.assertEqual(second.digest, m.content_digest(
+            b"Fictional erasure\nThe fictional controller shall erase an account on request."))
+        path = self.root / "eu-law.lock"
+        path.write_text(json.dumps({"schema_version": 1, "lock_version": 1, "project_id": new.project_id, "run_id": "run-0", "entries": [
+            {"target_id": entry.target_id, "version": None, "source_digest": entry.source_digest, "articles": [
+                {"key": "Article 1", "digest": m.content_digest(f"{title}\n{long[:20000]}".encode())},
+                {"key": "Article 2", "digest": second.digest}]}]}))
+        report = lawlock.impact(lawlock.read(path), new, r.load_input(self.input))
+        self.assertEqual((report["changes"], report["obligations"]), ([], []))
+        self.assertEqual(report["read_differently"], [{"target": "target-example", "articles": ["Article 1"]}])
+        text = lawlock.format_impact(report)
+        self.assertIn("No locked article changed", text)
+        self.assertIn("read differently by this version of the tool: target-example Article 1", text)
+
+    def test_a_pin_the_lock_cannot_hold_is_reported_as_not_compared(self):
+        lock = lawlock.build(self.run_with(act("Text."), "run-1"))
+        self.input.write_text(self.input.read_text().replace("Article 1", "Annex III"))
+        report = lawlock.impact(lock, lock, r.load_input(self.input))
+        self.assertIn({"obligation": "obligation-example", "target": "target-example", "locator": "Annex III"},
+                      report["pins_not_compared"])
+        self.assertIn("target-example Annex III (obligation obligation-example)", lawlock.format_impact(report))
+
+    def test_the_locked_source_digest_is_of_the_copy_the_articles_came_from(self):
+        text = act("Text.")
+        run = self.run_with(text, "run-1")
+        from unittest import mock
+        from eu_compliance_guard import view
+        real = view.verify_run
+
+        def with_a_pdf_attempt(run_dir, contents):
+            bundle = real(run_dir, contents)
+            contents["sources/pdf.bin"] = b"%PDF-1.7 fictional"
+            attempt = mock.Mock(source_target_id="target-example", retrieved_source=True)
+            attempt.retrieval = mock.Mock(artifact_path="sources/pdf.bin", media_type="application/pdf")
+            return mock.Mock(wraps=bundle, declarations=bundle.declarations, source_attempts=[attempt],
+                             project_id=bundle.project_id, run=bundle.run)
+
+        with mock.patch.object(view, "verify_run", with_a_pdf_attempt):
+            self.assertEqual(lawlock.build(run).entries[0].source_digest, m.content_digest(text))
 
     def test_a_missing_lock_or_a_linked_lockfile_fails_safely(self):
         run = self.run_with(act("Text."), "run-1")

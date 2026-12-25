@@ -5,7 +5,10 @@ from pathlib import Path
 import json
 import os
 
-from . import models as m, revalidation as r
+from . import models as m, revalidation as r, sources
+
+# All one run can write: the selected and downloaded texts, the JSON artifacts and the report.
+MAX_RUN_BYTES = r.MAX_TOTAL_BYTES + sources.MAX_DOWNLOAD_BYTES + 4 * m.MAX_BUNDLE_BYTES + r.MAX_REPORT_BYTES
 
 
 def _parse(record, raw):
@@ -44,7 +47,7 @@ def load_run(path, deadline=None, sources_out=None):
             for item in marker.files:
                 limit = (r.MAX_REPORT_BYTES if item.path == "report.md" else r.MAX_FILE_BYTES
                          if item.path.startswith("sources/") else m.MAX_BUNDLE_BYTES)
-                observed = r._read_file(fd, item.path, limit=min(limit, r.MAX_TOTAL_BYTES - total),
+                observed = r._read_file(fd, item.path, limit=min(limit, MAX_RUN_BYTES - total),
                     retain=item.path in {"input.json", "manifest.json", "bundle.json", "comparison.json"}
                     or (sources_out is not None and item.path.startswith("sources/")), deadline=deadline)
                 total += observed.size
@@ -64,7 +67,7 @@ def load_run(path, deadline=None, sources_out=None):
             if bundle.comparison is not None and files["comparison.json"].content != m.canonical_json(bundle.comparison):
                 raise r.RevalidationError("corrupt-run")
             required = {item.retrieval.artifact_path for item in bundle.source_attempts if item.retrieval.artifact_path}
-            sources = {item.source.id: item.source for item in declared.sources}
+            declared_sources = {item.source.id: item.source for item in declared.sources}
             reviews = _source_reviews(declared)
             pending = [pin.source_id for decision in bundle.effective_applicability_decisions
                        if decision.applicability != "unresolved" for pin in decision.provisions if pin.source_id]
@@ -76,7 +79,7 @@ def load_run(path, deadline=None, sources_out=None):
                 if identity in seen:
                     continue
                 seen.add(identity)
-                source = sources[identity]
+                source = declared_sources[identity]
                 required.add("sources/" + source.content_digest.removeprefix("sha256:") + ".bin")
                 pending.extend(source.related_source_ids)
                 review = reviews.get(identity)

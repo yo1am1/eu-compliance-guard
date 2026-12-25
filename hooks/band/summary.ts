@@ -87,10 +87,26 @@ export function summarize(dir: string, text: string): RunSummary | null {
   }
 }
 
-// Whole days between an ISO date and now; null when the date is not one.
-export function daysOld(date: string, nowMs: number): number | null {
-  const at = Date.parse(date + 'T00:00:00Z')
-  return Number.isNaN(at) ? null : Math.max(0, Math.floor((nowMs - at) / 86_400_000))
+// "Assessed on 2026-10-18, 7 days ago"; without the age when the date is in the future or not one.
+export function assessed(date: string, nowMs: number): string {
+  if (date === 'unrecorded') return 'Assessment date unrecorded'
+  const days = Math.floor((nowMs - Date.parse(`${date}T00:00:00Z`)) / 86_400_000)
+  return `Assessed on ${date}` + (days === 0 ? ', today' : days > 0 ? `, ${plural(days, 'day')} ago` : '')
+}
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
+
+// "1 of 2 requirements supported, 17 open gaps": the state of the run, never a verdict.
+export function runCounts(run: RunSummary): string {
+  const { supported, total } = run.requirements
+  return `${total === 0 ? 'No requirements declared' : `${supported} of ${plural(total, 'requirement')} supported`}, ${plural(run.gaps, 'open gap')}`
+}
+
+// "3 fewer gaps than the last run"; null without a run to compare with.
+export function gapTrend(gaps: number, previous: number | null): string | null {
+  if (previous === null) return null
+  if (gaps === previous) return 'As many gaps as the last run'
+  return `${plural(Math.abs(gaps - previous), gaps < previous ? 'fewer gap' : 'more gap')} than the last run`
 }
 
 const KINDS = ['retrieve', 'fact', 'source', 'applicability', 'mapping', 'review', 'family'] as const
@@ -158,7 +174,7 @@ export function baseName(path: string): string {
 }
 
 export function describeStep(step: NextStep): string {
-  const what = {
+  return {
     retrieve: 'Fetch the official law text',
     fact: `Confirm the ${words(step.subject)}`,
     source: `Read and approve the ${words(step.subject)} text`,
@@ -167,13 +183,11 @@ export function describeStep(step: NextStep): string {
     review: `Review the evidence for ${words(step.subject)}`,
     family: 'Check which areas of EU law apply',
   }[step.kind]
-  return `${what} · unblocks ${step.unblocks} open requirement${step.unblocks === 1 ? '' : 's'}`
 }
 
-// "████░░░░░░ 3/12": a fixed-width bar of supported requirements.
-export function progressBar(done: number, total: number, width = 10): string {
-  const filled = total > 0 ? Math.round((done / total) * width) : 0
-  return `${'█'.repeat(filled)}${'░'.repeat(width - filled)} ${done}/${total}`
+// "unblocks 2 requirements"; empty when the step closes a gap no open requirement waits for.
+export function unblocks(step: NextStep): string {
+  return step.unblocks === 0 ? '' : `unblocks ${plural(step.unblocks, 'requirement')}`
 }
 
 // Closed sets of the generated contract (tests/test_plugin.py checks them against contract.schema.json).
@@ -185,16 +199,18 @@ export const SCORE_NOTICE = 'Points count recorded review steps in this run. The
 const LABELS: Record<ScoreMeter['key'], string> = {
   alignment: 'Alignment', law_text: 'Law text', facts: 'Facts', decisions: 'Decisions', mapping: 'Mapping', reviews: 'Reviews',
 }
-const SHORT: Record<ScoreMeter['key'], string> = {
-  alignment: 'Alignment', law_text: 'Law', facts: 'Facts', decisions: 'Decisions', mapping: 'Mapping', reviews: 'Reviews',
-}
 const UNITS: Record<ScoreMeter['key'], string> = {
-  alignment: 'requirements', law_text: 'obligations', facts: 'facts', decisions: 'obligations', mapping: 'requirements',
-  reviews: 'methods',
+  alignment: 'requirements supported', law_text: 'obligations with reviewed text', facts: 'facts declared or observed',
+  decisions: 'obligations decided', mapping: 'requirements mapped', reviews: 'review methods complete',
 }
 const STATUS_WORDS: Record<Scores['status'], string> = {
   declarations_incomplete: 'Declarations incomplete', needs_attention: 'Needs attention', in_review: 'In review',
   steps_closed: 'Recorded steps closed',
+}
+
+const ATTENTION_WORDS: Record<Scores['attention'][number]['key'], string> = {
+  reviewer_recorded_insufficient: 'a reviewer recorded insufficient evidence', re_review_after_change: 're-review after a change',
+  evidence_changed: 'evidence changed', origin_changed: 'requirement origin changed',
 }
 
 const MAX_COUNT = 100_000
@@ -241,44 +257,27 @@ export function parseScores(text: string): Scores | null {
   return { status: card.status, synthetic: card.synthetic, meters, screened: card.screening.screened, attention, deltas }
 }
 
-// "■■■■■□□□□□": filled to the points, hatched above a ceiling, dots when not scored.
-export function meterBar(points: number | null, ceiling: number | null = null): string {
-  if (points === null) return '·'.repeat(10)
-  const reachable = ceiling ?? 10
-  return `${'■'.repeat(points)}${'□'.repeat(reachable - points)}${'▨'.repeat(10 - reachable)}`
-}
-
-const pointsWord = (points: number | null) => (points === null ? '–' : String(points))
-
 export function statusWord(scores: Scores): string {
   return STATUS_WORDS[scores.status]
 }
 
-// "Review progress · In review · Alignment ■■■■■□□□□□ 5/10 (1 of 2)": the main meter and the status.
-export function progressLine(scores: Scores): string {
-  const alignment = scores.meters[0]!
-  const ceiling = alignment.ceiling === null ? '' : ` · max ${alignment.ceiling}/10 this run`
-  const points = alignment.points === null ? 'not scored' : `${alignment.points}/10`
-  return `Review progress · ${STATUS_WORDS[scores.status]} · Alignment ${meterBar(alignment.points, alignment.ceiling)} ${points}`
-    + ` (${alignment.done} of ${alignment.total})${ceiling}`
+// "evidence changed: 2"
+export function describeAttention(item: Scores['attention'][number]): string {
+  return `${ATTENTION_WORDS[item.key]}: ${item.count}`
 }
 
-// "Law 10 · Facts 3 (+3) · ... (points of 10)": the other meters, never summed.
-export function meterRow(scores: Scores): string {
-  const parts = scores.meters.slice(1).map(meter => {
-    const delta = scores.deltas?.find(item => item.key === meter.key)
-    const change = delta && delta.before !== null && delta.after !== null && delta.before !== delta.after
-      ? ` (${delta.after > delta.before ? '+' : '−'}${Math.abs(delta.after - delta.before)})` : ''
-    return `${SHORT[meter.key]} ${pointsWord(meter.points)}${change}`
-  })
-  return `${parts.join(' · ')} (points of 10)`
-}
-
-// "Facts      ■■■□□□□□□□  3/10  1 of 3 facts  +3: 1 more": one fixed-format panel line per meter.
-export function describeMeter(meter: ScoreMeter): string {
-  const points = meter.points === null ? 'not scored' : `${meter.points}/10`
-  const raise = meter.raisePoints === null ? '' : `  +${meter.raisePoints}: ${meter.raiseBy} more`
-  return `${LABELS[meter.key].padEnd(10)} ${meterBar(meter.points, meter.ceiling)} ${points.padStart(5)}  ${meter.done} of ${meter.total} ${UNITS[meter.key]}${raise}`
+// One panel row per meter: its points ('–' when not scored), its name, and what they count. Never summed.
+export function describeMeter(scores: Scores, meter: ScoreMeter): { points: string; label: string; detail: string } {
+  if (meter.points === null) return { points: '–', label: LABELS[meter.key], detail: 'not scored' }
+  const delta = scores.deltas?.find(item => item.key === meter.key)
+  const change = delta && delta.before !== null && delta.after !== null ? delta.after - delta.before : 0
+  return {
+    points: String(meter.points),
+    label: LABELS[meter.key],
+    detail: `${meter.done} of ${meter.total} ${UNITS[meter.key]}`
+      + (change === 0 ? '' : `, ${change > 0 ? 'up' : 'down'} ${Math.abs(change)}`)
+      + (meter.ceiling === null ? '' : `, at most ${meter.ceiling} points in this run`),
+  }
 }
 
 // "app/web.py:12": plain path segments (letters, digits, _ . -), no "..", no leading slash, a line number.

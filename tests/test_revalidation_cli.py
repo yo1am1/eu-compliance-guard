@@ -117,6 +117,43 @@ class RevalidationCliTests(unittest.TestCase):
         self.assertIn("invalid-arguments", result.stderr)
         self.assertNotIn("PRIVATE-SECRET", result.stderr)
 
+    def test_argument_errors_name_our_own_arguments_only(self):
+        for arguments, expected in (
+                ([], "missing COMMAND; see eu-compliance-guard --help"),
+                (["PRIVATE-SECRET"], "unknown command; see eu-compliance-guard --help"),
+                (["sign", "--key", "PRIVATE-SECRET"], "missing --decision, --principal; see eu-compliance-guard sign --help"),
+                (["next", "--top", "PRIVATE-SECRET"], "--top needs a value, or its value is not valid; see eu-compliance-guard next --help"),
+                (["check", "--input"], "--input needs a value, or its value is not valid; see eu-compliance-guard check --help"),
+                (["check", "PRIVATE-SECRET"], "see eu-compliance-guard --help"),
+                (["pack", "import", "PRIVATE-SECRET"],
+                 "missing one of --allowed-signers --unsigned; see eu-compliance-guard pack import --help")):
+            stderr = io.StringIO()
+            with self.subTest(arguments), redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+                main(arguments)
+            self.assertEqual((caught.exception.code, stderr.getvalue()),
+                             (2, f"eu-compliance-guard: invalid-arguments: {expected}\n"))
+
+    def test_a_new_user_is_told_the_next_step(self):
+        with tempfile.TemporaryDirectory(prefix="eucg-cli-") as project:
+            state = {"XDG_STATE_HOME": str(Path(project).resolve() / "state")}
+            with patch.dict(os.environ, state):
+                def cli(*args):
+                    done = self.project_cli(project, *args)
+                    return done.returncode, done.stderr.decode()
+                missing = cli("next")
+                self.assertEqual(missing[0], 2)
+                self.assertTrue(missing[1].startswith("eu-compliance-guard: io-failed: next step failed\n  "), missing[1])
+                self.assertIn("start with `init`", missing[1])
+                self.assertIn(b"`init` creates one", self.project_cli(project, "check").stdout)
+                self.assertIn("a real date as YYYY-MM-DD", cli("init", "--project-id", "shop", "--assessment-date", "PRIVATE")[1])
+                self.assertEqual(cli("init", "--project-id", "shop"), (0, ""))
+                self.assertIn("choose a new path", cli("init", "--project-id", "shop")[1])
+                # The step the message names works as printed.
+                self.assertIn("revalidate --input", cli("next")[1])
+                output = Path(self.project_cli(project, "state-dir").stdout.decode().strip()) / "run-1"
+                self.assertEqual(cli("revalidate", "--input", ".eu-compliance-guard/declarations.json", "--output", str(output)), (0, ""))
+                self.assertEqual(cli("next"), (0, ""))
+
     @staticmethod
     def package_cli(*args):
         return subprocess.run([sys.executable, "-m", "eu_compliance_guard", *map(str, args)],

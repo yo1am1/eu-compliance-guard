@@ -59,3 +59,12 @@ Blockers, open items, how-to-raise text and the points rule stay in the full rep
 On the dashboard, the fictional-data marker appears once at the top instead of on every
 tile. The report keeps the marker on every tile. The rules above are unchanged: no total,
 no verdict wording, and the same numbers as `score --json`.
+
+## Addendum, 2026-12-25: one ruled page instead of cards
+
+The dashboard and the report show the meters as rows of one table instead of a large Alignment
+number and cards. Screening and record hygiene are rows of the same table, including rows with
+nothing declared. The fictional-data statement appears once, at the top of every page, the report
+and the project graph included; this replaces "the report keeps the marker on every tile" above.
+Text quoted from the law is set in a serif and everything the tool says in a sans, so the two are
+never confused. No total, no verdict wording, and the same numbers as `score --json`.

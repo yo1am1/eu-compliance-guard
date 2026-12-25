@@ -1,5 +1,74 @@
 # Changelog
 
+## Unreleased
+
+A new look for every page and for the Claude Code band and panel, fixes from an audit of the whole
+code base (eight owners, two reviewers), and a repository that is easier to start with.
+
+### Added
+
+- `seal --check` compares `runs.log` with the copy in the last Git commit and exits 1 when committed
+  entries were cut or rewritten; `seal` refuses to add to such a log. It also fails on an entry of
+  another project. Entries that were never committed, and a shorter log that was itself committed,
+  are not detected.
+- Errors are followed by a line that says what to do next, and argument errors name the argument.
+- `/eucg-next facts` goes through the open facts with their code lines.
+- `ground`, `graph` and `pr-check` recognise localStorage, sessionStorage, sendBeacon, OpenAI, axios,
+  httpx, aiohttp, boto3, Stripe, Twilio, Mailchimp, SendGrid, PostHog and Matomo on their own.
+- A code of conduct, supported versions in the security policy, and CI on macOS, on Python 3.12 and
+  3.15, and on the built wheel and source archive.
+
+### Changed
+
+- The HTML report, dashboard and project graph share one plain, ruled design with light, dark and
+  print styles. The next step comes first and the meters are rows of one table. Text quoted from the
+  law is set in a serif, so it cannot be mistaken for the tool's own words. The fictional-data notice
+  appears once, at the top of each page.
+- The band above the prompt has two rows: the state of the latest run, and the next step with
+  **Start** and **Open panel**. Every other action moved to the side panel, which is now a list of
+  sections and says why a run needs attention.
+- `report.md` reads as plain text, and lists each gap once instead of up to five times. `next`,
+  `score` and `export` use plain sentences.
+- `cite-check` reads an act named directly before its citation ("GDPR Article 17"), checks every
+  article of a range or list, and attributes a quotation to a citation after it. **Some texts that
+  passed before are now reported.** Text over 1,000,000 characters is refused, not cut.
+- `ground`, `graph` and `pr-check` read the same files: hidden folders, minified files and lockfiles
+  are left out. Over the reading limits, tests are left out first, and the output says so.
+- A run folder that claims support the tool would never record is refused: a review dated after the
+  run, a real source without a confirming retrieval, a duty resting on guidance, an obligation without
+  provisions, or a topic outside the eleven families. Runs written by earlier versions still load.
+- The README starts with a quick start that the end-to-end test runs. The images moved to
+  `docs/tour.md`, and the dated records to `docs/development-history.md`.
+- JSON output only gains keys: `pins_not_compared` and `read_differently` (`impact`),
+  `text_checked_whole` (`cite-check`), `full` (`ground`), `not_screened` (`pr-check`) and
+  `activities_searched` (`export dpia`).
+- Dependencies: pydantic 2.14.4, hatchling 1.33.0, astral-sh/setup-uv 10.4.2, actions/checkout 7.0.1.
+
+### Fixed
+
+- Law text: an article over 20,000 characters is read whole. Before, a change or quotation beyond that
+  point was missed by `lock`, `impact`, `cite-check` and `timeline`. Existing locks stay valid; run
+  `lock` again if your act has such an article. `impact` lists the pins it cannot compare.
+- Data flows: Python calls resolve through classes, base classes, imports and re-exports, and calls
+  that leave the project no longer link to project functions of the same name. On six open-source
+  projects this removed most reported flows, mostly false ones
+  (`docs/decisions/graph-precision.md`). Rust `cfg` gates are evaluated instead of matched by word.
+- React children, version numbers, health checks and parcel tracking numbers are no longer reported
+  as legal touchpoints, unless the line also names a person or a record.
+- Retrieval: bytes of a download stopped at its deadline count against the run's budget, and an
+  unreadable answer about newer consolidations is a gap instead of "none exists" or a crash.
+- Runs: a retrieved candidate can be selected under its own identifier and fetched again, and a run
+  with large texts can be read back as a predecessor.
+- Two `seal`, `accept`, `ground --apply` or `pack import` commands run at once no longer lose a write.
+- `verify` escapes control characters in signature file names, one bad signature file no longer
+  stops the others, and a missing ssh-keygen is an error, not an invalid signature.
+- `export ropa` lists conflicting facts, undeclared transfers and missing contact details as gaps.
+  `export dpia` no longer reads as a clean screening when nothing was searched.
+- The skills no longer let an agent write or sign a legal decision.
+- The band shows the run completed last, whatever its folder name, and reads runs over 4 MiB. The MCP
+  server works in any locale and survives broken input.
+- The documented install of the optional search model works; it pointed to a package that is not on PyPI.
+
 ## 2.6.1 — 2026-11-10
 
 Fixes from a seven-agent audit of the whole code base, and a place for technical facts in the

@@ -42,7 +42,7 @@ STILL_WIDTH, TOUR_WIDTH = 1600, 1000
 SCENE_MS, TYPED_MS = 3400, 900
 MAX_LINES = 19
 # The report's palette (eu_compliance_guard/view.py), light scheme.
-BG, FG, MUTED, LINE, CARD, ACCENT = "#fbfaf7", "#1d1d1b", "#6b6a65", "#e4e1d8", "#ffffff", "#3d5a80"
+BG, FG, MUTED, LINE, CARD, ACCENT = "#fcfcfd", "#171a1f", "#555c67", "#dadde3", "#ffffff", "#1f3f77"
 TERMINAL = f"""<!doctype html><meta charset="utf-8"><style>
 html,body{{margin:0;height:100%;background:{BG};color:{FG}}}
 body{{display:flex;align-items:center;justify-content:center;font:15px/1.5 Inter,system-ui,sans-serif}}
@@ -84,7 +84,7 @@ class Demo:
     """The FitBox project in a temporary folder, with the real CLI run on it."""
 
     def __init__(self):
-        self.work = Path(tempfile.mkdtemp(prefix="fitbox-"))
+        self.work = Path(tempfile.mkdtemp(prefix="fitbox-")).resolve()  # macOS: $TMPDIR is behind a symlink
         os.chmod(self.work, 0o700)
         (self.work / "state").mkdir(mode=0o700)
         self.project = demo_project.copy_project(self.work / "fitbox")

@@ -2,103 +2,78 @@
 
 # EU Compliance Guard
 
-**Keep a project's EU and UK legal review traceable: every requirement tied to the law text,
-the code and a named reviewer's decision. Never a compliance verdict.**
-
 [![CI](https://github.com/yo1am1/eu-compliance-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yo1am1/eu-compliance-guard/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/yo1am1/eu-compliance-guard?color=3d5a80)](https://github.com/yo1am1/eu-compliance-guard/releases/latest)
+[![Release](https://img.shields.io/github/v/release/yo1am1/eu-compliance-guard?color=1f3f77)](https://github.com/yo1am1/eu-compliance-guard/releases/latest)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776ab)
-![Claude Code plugin · CLI · MCP](https://img.shields.io/badge/Claude%20Code%20plugin-CLI%20%C2%B7%20MCP-3d5a80)
-
-[What it does](#what-it-does) · [How it fits together](#how-it-fits-together) ·
-[A closer look](#a-closer-look) · [Quick start](#quick-start-claude-code) ·
-[Command line](#command-line-tool) · [Limits](#limits) · [Changelog](CHANGELOG.md)
 
 </div>
 
-EU Compliance Guard is a Claude Code plugin and command-line tool. It maps a project's declared
-requirements to candidate obligations and official law text, finds the code behind each
-fact, and keeps every unanswered question visible as a review gap. It writes private,
-checksummed reports and revalidates them when the project or the law changes.
+EU Compliance Guard keeps a record of the EU and UK legal review of a software project. For each
+requirement you declare, it shows the articles of law it may touch, the code behind each fact,
+and what a named reviewer decided. Whatever nobody has answered yet stays listed as a gap. When
+the project or the law changes, it says which decisions need another look.
 
-It is read-only towards the law and the project's code: it never changes code or decides
-anything legal. It writes only its own records (the declarations, the law lock, signatures,
-the run log and imports under `.eu-compliance-guard/`) and its private runs. A named human
-reviewer makes every legal decision, and the tool records who decided what, against which
-text and evidence. No output, test or example implies a real compliance audit.
+It is for developers and small teams who prepare a review with a lawyer or privacy officer. It
+is a command-line tool and a [Claude Code](https://claude.com/claude-code) plugin, and it works
+offline unless you ask it to download official law text or the optional search model.
+
+**It never says whether a project complies.** People decide that; the tool keeps the record.
+
+**Version 2.6.1.** [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Limits](#limits)
 
 ![A tour: declarations and a first run, review progress, article text beside each requirement, code evidence for a fact, a pull request screened, the project graph, a citation check, a rewritten report detected, and the dashboard](docs/images/overview.webp)
 
-**Version 2.6.1.** See the [changelog](CHANGELOG.md) and the [roadmap](docs/roadmap.md).
-Every image here is real output for FitBox, a fictional project, built by
-`make readme-images`.
+The recording shows FitBox, a fictional project. [More images](docs/tour.md).
 
-## What it does
+## Quick start (command line)
 
-| | What you get | Commands |
-|---|---|---|
-| **Review workflow** | Declarations of requirements, facts, sources and obligations, validated with located diagnostics. Private runs that revalidate against their predecessor. The next best step, review-progress meters and article suggestions with their reasons | `init` `check` `revalidate` `next` `score` `accept` |
-| **The law text** | Official text from verified hosts, fetched only with consent: EUR-Lex and the Publications Office for the EU, legislation.gov.uk for the UK. A lockfile with per-article digests, the decisions a law change reopens, and the dates an act gives, quoted from its text | `revalidate --fetch-official` `lock` `impact` `timeline` |
-| **The project's code** | Facts grounded in code lines. A static graph of Python and Rust that follows personal data to network, storage and model calls. A pull-request screen, with a GitHub Action | `ground` `graph` `pr-check` |
-| **Accountability** | Decisions signed with the reviewer's SSH key, bound to the locked text and the evidence. Runs sealed in a hash-chained log, so a rewritten report is detected. A citation guard for agent-written text | `sign` `verify` `seal` `cite-check` |
-| **Records and reuse** | Drafts of a record of processing (Article 30) and DPIA screening inputs (Article 35), every gap listed. Signed obligation packs and four unreviewed starter packs. Imports of EDPS Website Evidence Collector and SARIF results as untrusted evidence | `export` `pack` `import-evidence` |
-| **For any agent** | An MCP server with six read-only tools: `cite_check`, `article_search`, `ground`, `pr_check`, `timeline`, `next_steps` | `mcp` |
+You need Linux or macOS and [uv](https://docs.astral.sh/uv/), which also fetches Python 3.12 or
+later if you have none.
 
-## How it fits together
+```sh
+uv tool install git+https://github.com/yo1am1/eu-compliance-guard
+```
 
-![Architecture: four ways in (Claude Code plugin, command line, MCP server, GitHub Action) over the review loop of declare, run, see and a person decides, which reads the law text, the project's code and the trust records](docs/architecture.svg)
+In your project's folder, create the declarations file and import a draft pack of 13 GDPR
+obligations to start from:
 
-## A closer look
+```sh
+eu-compliance-guard init --project-id shop --jurisdiction EU
+pack=$(eu-compliance-guard pack starters | grep -o '/.*eu-gdpr-core.pack.json')
+eu-compliance-guard pack import "$pack" --unsigned
+```
 
-**In Claude Code.** The band above the prompt names the next step and shows progress; the
-side panel lists the top steps, the questions for the owner and open items by area.
+Open `.eu-compliance-guard/declarations.json` and add your first requirement to the
+`"requirements"` list:
 
-![The band and the side panel in Claude Code](docs/images/band-panel.webp)
+```json
+{
+  "id": "req-delete", "revision": 0, "project_id": "shop", "synthetic": false,
+  "statement": "Users can delete their account and all their personal data.",
+  "activity_ids": [], "fact_refs": [], "obligation_refs": [], "evidence_ids": []
+}
+```
 
-This one capture dates from version 1.1; the others are generated from the current version.
+Then check the file, map the requirement to an article, and write the first report:
 
-**Review progress, never a score.** Separate meters count recorded review steps, points out
-of 10, with no total and nothing coloured as a pass.
+```sh
+eu-compliance-guard check
+eu-compliance-guard accept "req-delete=target-eu-gdpr:Article 17"
+runs=$(eu-compliance-guard state-dir)
+eu-compliance-guard revalidate --input .eu-compliance-guard/declarations.json --output "$runs/run-001"
+eu-compliance-guard next
+eu-compliance-guard view --run "$runs/run-001" --open
+```
 
-![The report's review progress for the fictional project: separate meters and the next step](docs/images/report.webp)
+`next` names the step that unblocks the most requirements. Here it is to get the official text:
+run `revalidate` again with `--fetch-official` and a new `--output` folder, which downloads the
+GDPR from the EU Publications Office. After that `lock` pins the articles you read, and
+`cite-check` and `timeline` have a text to work with. The declarations and `eu-law.lock` are meant
+to be committed with the project; the runs stay in a private folder outside it.
 
-**The law beside each requirement.** Each requirement lists the articles a local search
-ranks highest, with the words that matched. A suggestion, not a mapping.
-
-![Requirements with the articles to read under each one](docs/images/articles.webp)
-
-**The code behind a fact.** `ground` ranks the code lines that could back an assumed fact,
-and names touchpoints and data flows no fact covers.
-
-![ground: candidate code lines for a fact, uncovered touchpoints and a data flow](docs/images/terminal-ground.webp)
-
-**A pull request, screened.** A line that posts a user's email and weight to an outside
-address is flagged as personal data, special-category data and a third party.
-
-![pr-check --strict on a diff that sends an email address and body weight to an outside URL](docs/images/terminal-pr-check.webp)
-
-**Where the data flows.** The project graph is parsed, never run.
-
-![The project graph of the fictional project, with one data flow from special-category data to a model call](docs/images/graph.webp)
-
-**An agent's citations, checked.** A cited article must exist in the retained text and a
-quotation must be verbatim; an act the tool does not know is "not checked", never "ok".
-
-![cite-check: a correct citation and quotation, an article that does not exist, and an unrecognised act](docs/images/terminal-cite-check.webp)
-
-**A rewritten report is detected.** A run's own checksums cannot catch a report that is
-rewritten together with them. The sealed log can.
-
-![seal, then a report edited to say COMPLIANT, then seal --check reporting the run changed](docs/images/terminal-seal.webp)
-
-**Dates, quoted from the text.**
-
-![timeline: application and transposition dates quoted from the GDPR and the ePrivacy Directive](docs/images/terminal-timeline.webp)
-
-**One page for where the review stands.**
-
-![The dashboard: meters, to-do and coverage for the fictional project](docs/images/dashboard.webp)
+The [command-line reference](docs/cli.md) covers every command, option and exit code. To give
+another agent the read-only tools over MCP, run `claude mcp add eucg -- eu-compliance-guard mcp`.
 
 ## Quick start (Claude Code)
 
@@ -107,99 +82,94 @@ rewritten together with them. The sealed log can.
 ```
 
 On older Claude Code versions, run `/plugin marketplace add yo1am1/eu-compliance-guard`,
-then `/plugin install eu-compliance-guard@eu-compliance-guard`. The plugin runs its CLI
-with [uv](https://docs.astral.sh/uv/), which downloads Pydantic on first use.
-Without uv it needs a `python3` (3.12 or later) that has Pydantic installed. The
-session hook says so when neither is available.
+then `/plugin install eu-compliance-guard@eu-compliance-guard`. The plugin runs its own copy of
+the tool with uv, which downloads Pydantic on first use. Without uv it needs a `python3` (3.12
+or later) that has Pydantic installed; the session hook says so when neither is available.
 
-In your project:
-
-1. Run `/eucg-audit`. It creates `.eu-compliance-guard/declarations.json` with
-   `init`, drafts requirements and facts from the code (marked `assumed` or `unknown`),
-   and runs `check` until the file is valid. It then writes a private report and
-   ranks what needs attention.
-2. Answer the open questions and add reviews as the named reviewer. The agent never
-   fills in a reviewer, a review time or a legal decision.
-3. Run `/eucg-audit` again later. It offers the previous run as `--previous`, so
-   changed dependencies make earlier reviews stale instead of silently carrying over.
+1. Run `/eucg-audit` in your project. It creates the declarations, drafts requirements and facts
+   from the code (marked `assumed` or `unknown`), and writes a private report.
+2. Answer the open questions, and add reviews as the named reviewer. The agent never fills in a
+   reviewer, a review time or a legal decision.
+3. Run `/eucg-audit` again after changes. It offers the previous run for comparison, so a changed
+   dependency makes an earlier review stale.
 
 | Command | What it does |
 | --- | --- |
-| `/eucg [lite\|full\|strict\|off]` | Mode: notices EU legal touchpoints while coding and keeps declarations and gaps explicit |
-| `/eucg-review [target]` | Maps a diff to the eleven candidate legal families and the facts to declare |
 | `/eucg-audit [--fetch-official] [--previous <run>]` | Prepares declarations, runs the private report and ranks what needs attention |
 | `/eucg-next` | Walks through the step that unblocks the most open requirements |
+| `/eucg-review [target]` | Maps a diff to the eleven candidate legal families and the facts to declare |
 | `/eucg-pr [target]` | Screens a branch or PR diff for legal touchpoints; can set up the GitHub Action |
-| `/eucg-gaps` | Ledger of open review gaps from the latest run |
-| `/eucg-status` | The latest run at a glance |
-| `/eucg-panel` | Opens the side panel with the latest run's next steps, owner questions and gaps by area |
+| `/eucg-gaps`, `/eucg-status` | The open gaps of the latest run, or the run at a glance |
+| `/eucg-panel` | Opens the side panel with next steps, owner questions and gaps by area |
+| `/eucg [lite\|full\|strict\|off]` | Sets how closely the agent watches for legal touchpoints while coding |
 | `/eucg-help` | Reference card |
 
-The band, side panel, dashboard, report view, session hook and permission settings are
-described in the [plugin guide](docs/plugin.md).
+The [plugin guide](docs/plugin.md) describes the band, side panel, dashboard, session hook and
+permission settings.
 
-## Command-line tool
+## What it does
 
-```sh
-uv tool install git+https://github.com/yo1am1/eu-compliance-guard   # or: pip install <checkout>
+| Area | What you get | Commands |
+|---|---|---|
+| Review | Declared requirements, facts, sources and obligations, checked with located errors. Private runs compared with an earlier run. Review progress as separate meters, with no total | `init` `check` `revalidate` `next` `score` `accept` `view` |
+| Law text | Official text from [verified hosts](docs/official-hosts.md), downloaded only when you ask: EUR-Lex and the Publications Office for the EU, legislation.gov.uk for the UK. A lockfile with a digest per article, the decisions a law change reopens, and the dates an act states | `revalidate --fetch-official` `lock` `impact` `timeline` |
+| Code | The code lines that could back a fact. A static graph of Python and Rust that follows personal data to network, storage and model calls. A pull-request screen, with a [GitHub workflow](examples/github/eu-compliance-guard-pr.yml) | `ground` `graph` `pr-check` |
+| Accountability | Decisions signed with the reviewer's SSH key. Runs sealed in a hash-chained log, so a rewritten report is detected. A check of the articles and quotations an agent wrote | `sign` `verify` `seal` `cite-check` |
+| Records | Drafts of a record of processing (GDPR Article 30) and DPIA screening inputs (Article 35), with every gap listed. Signed obligation packs and four unreviewed starter packs. Imports of EDPS Website Evidence Collector and SARIF results as untrusted evidence | `export` `pack` `import-evidence` |
+| Other agents | An MCP server with six read-only tools: `cite_check`, `article_search`, `ground`, `pr_check`, `timeline`, `next_steps` | `mcp` |
 
-eu-compliance-guard init --project-id shop --jurisdiction EU
-eu-compliance-guard check
-runs=$(eu-compliance-guard state-dir)          # private, symlink-free run storage
-eu-compliance-guard revalidate --input .eu-compliance-guard/declarations.json --output "$runs/run-001"
-eu-compliance-guard next                       # the step that unblocks the most open requirements
-eu-compliance-guard lock                       # pin the law this review read
-eu-compliance-guard view --run "$runs/run-001" --open
-```
+The tool never changes your code. It writes its own records under `.eu-compliance-guard/`, its
+private runs, and the files you name with `--output`.
 
-Every command, its options and exit codes are in the
-[command-line reference](docs/cli.md). To give other agents the read-only tools, run
-`claude mcp add eucg -- eu-compliance-guard mcp`.
+![Architecture: four ways in (Claude Code plugin, command line, MCP server, GitHub Action) over the review loop of declare, run, see and a person decides, which reads the law text, the project's code and the trust records](docs/architecture.svg)
 
 ## Limits
 
-- No output is a compliance verdict, legal advice or an exhaustive search of EU
-  law. The eleven candidate families are screening keys, not a corpus. Every text,
-  markdown and HTML output ends with the same notice: the named reviewer decides and
-  is responsible, and the tool comes without warranty (see `LICENSE` and `NOTICE`).
-- Reviewer names are self-attested unless a decision is signed with `sign`; a signature
-  shows who recorded a decision against which text, not that it is right.
-- Retrieval checks cannot prove a document's identity or currency; a reviewer must.
-  National hosts and PDFs need manual review.
-- A run's checksums detect accidental change or a partial write, not tampering: anyone who
-  can write the private run folder can rewrite a report and its checksums. `seal` adds the
-  run to a hash-chained log in the project (`runs.log`); committed to Git or signed with an
-  SSH key, it makes a later change to a sealed run detectable (`seal --check`). It proves
-  nothing against someone who can rewrite the log and its Git history or holds the key.
-- It runs on Linux and macOS (POSIX); CI tests Linux only. Windows is not supported: the CLI
-  refuses non-POSIX systems, and the plugin's hook and band assume POSIX paths.
-- Article suggestions use word search. An optional local model (the `semantic` extra, off by
-  default) improves them for requirements in everyday words; see the
-  [command-line reference](docs/cli.md#optional-semantic-search). It only orders what to read.
+- No output is a compliance verdict, legal advice or an exhaustive search of EU law. The eleven
+  candidate families are screening keys, not a corpus. Reports and other text, Markdown and HTML
+  output end with the same notice: the named reviewer decides and is responsible, and the tool
+  comes without warranty (see `LICENSE` and `NOTICE`).
+- The starter packs are AI-assisted drafts. No lawyer reviews packs or outputs, and nothing is
+  guaranteed.
+- Reviewer names are self-attested unless a decision is signed with `sign`. A signature shows who
+  recorded a decision against which text, not that it is right.
+- Retrieval checks cannot prove a document's identity or currency; a reviewer must. National
+  hosts and PDFs need manual review.
+- A run's checksums detect accidental change or a partial write, not tampering: anyone who can
+  write the private run folder can rewrite a report and its checksums. `seal` adds the run to a
+  hash-chained log in the project (`runs.log`). Once that log is committed to Git or signed with
+  an SSH key, `seal --check` detects a later change to a sealed run, and committed entries cut from the log.
+  Entries never committed can be cut unseen. It proves nothing against
+  someone who can rewrite the log and its Git history, or who holds the key.
+- Linux and macOS only, and CI runs the checks on both. The CLI refuses Windows, and the plugin's
+  hook and band assume POSIX paths.
+- Article suggestions use word search. An [optional local model](docs/cli.md#optional-semantic-search),
+  off by default, improves them for requirements in everyday words. It only orders what to read.
 - Processing budgets are cooperative, not a hard CPU or filesystem deadline.
-- Scanners of our own, a Graphify import, an API and remediation
-  automation are later work. The starter packs are AI-assisted drafts: no lawyer reviews packs or outputs, and nothing is guaranteed. The dashboard shows one run's review progress from a local file; it
-  manages nothing.
+- The dashboard shows one run's review progress from a local file; it manages nothing.
+- Not built: scanners of our own, a Graphify import, an API, a hosted service and remediation
+  automation.
 
 ## Documentation
 
 | Document | Contents |
 | --- | --- |
-| [Plugin guide](docs/plugin.md) | Slash commands, band, side panel, dashboard, session hook, permissions |
-| [Command-line reference](docs/cli.md) | Every command; declarations, runs, official sources and the 2.0 features |
+| [Command-line reference](docs/cli.md) | Every command, the declarations file, runs and official sources |
+| [Plugin guide](docs/plugin.md) | Band, side panel, dashboard, session hook and permissions |
+| [A look at the output](docs/tour.md) | Real output for the fictional project, image by image |
 | [Official hosts](docs/official-hosts.md) | The verified EU and UK hosts and how they are checked |
-| [Implementation status](docs/implementation-status.md) | What exists, what was verified and how |
-| [Roadmap](docs/roadmap.md) | Released versions and what comes next |
-| [Decisions](docs/decisions/) | Recorded design decisions and measurements |
-| [Specifications v2](specs_v2/README.md) and the [memory bank](memory-bank/) | Requirements, plans and bolt records |
-| [Historical specifications](specs/eu-compliance-audit/requirements.md) | Preserved snapshots from [agentic-setup](https://github.com/yo1am1/agentic-setup); paths and draft labels describe their original home |
+| [Implementation status](docs/implementation-status.md) | What exists, how it was verified, and the known gaps |
+| [Design records](docs/decisions/), [specifications](specs_v2/README.md), [memory bank](memory-bank/) | Decisions and measurements, requirements, plans and work records |
+| [Historical specifications](specs/eu-compliance-audit/requirements.md) | Preserved snapshots from [agentic-setup](https://github.com/yo1am1/agentic-setup); their paths and draft labels describe that repository |
 
-## Contributing, security and licence
+## Contributing and licence
 
-- [Contributing](CONTRIBUTING.md): setup, checks, conventions and the release steps.
-- [Security policy](SECURITY.md): how to report a vulnerability privately.
-- [Licence](LICENSE): GNU AGPL-3.0-only from 1.2.0 (1.0.0 and 1.1.0 stay MIT). If you
-  modify it or run it as a service, publish your source under the AGPL and credit
-  EU Compliance Guard as [NOTICE](NOTICE) requires. Contributions need the author's
-  agreement to relicense, so the project can also offer a paid service.
-- [Dependency notices](THIRD_PARTY_NOTICES.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) explains the setup, the checks and the conventions, and the
+[code of conduct](CODE_OF_CONDUCT.md) applies. Report vulnerabilities privately as the
+[security policy](SECURITY.md) describes.
+
+The licence is [GNU AGPL-3.0-only](LICENSE) from version 1.2.0; 1.0.0 and 1.1.0 stay MIT. If you
+modify the tool or run it as a service, publish your source under the AGPL and credit EU
+Compliance Guard as [NOTICE](NOTICE) requires. Contributions need your agreement that the author
+may relicense them, so the project can also offer a paid service. Dependencies keep
+[their own licences](THIRD_PARTY_NOTICES.md).

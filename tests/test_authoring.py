@@ -109,7 +109,7 @@ class AuthoringTests(unittest.TestCase):
         self.assertEqual(report["counts"]["requirements"], 2)
         self.assertEqual([item["matches_declared"] for item in report["files"]], [True, True])
         self.assertEqual(report["targets"][0]["fetch"], "never fetched (fictional fixture)")
-        self.assertTrue(any("no obligation_refs" in item["problem"] for item in report["warnings"]))
+        self.assertTrue(any("without obligation_refs" in item["problem"] for item in report["warnings"]))
 
     def test_sources_sharing_a_file_are_each_screened_with_their_own_media_type(self):
         second = deepcopy(self.payload["sources"][0])
@@ -233,11 +233,11 @@ class AuthoringTests(unittest.TestCase):
         self.assertEqual(len(report["errors"]), a.MAX_PROBLEMS)
         self.assertGreater(report["total_errors"], a.MAX_PROBLEMS)
         self.assertEqual(a.format_check(report).splitlines()[0],
-                         f"declarations: invalid ({report['total_errors']} problem(s); the first 50 are listed)")
+                         f"declarations: invalid ({report['total_errors']} problems; the first 50 are listed)")
         payload["requirements"] = payload["requirements"][:3]
         report = self.check(payload)
         self.assertEqual(report["total_errors"], len(report["errors"]))
-        self.assertEqual(a.format_check(report).splitlines()[0], f"declarations: invalid ({len(report['errors'])} problem(s))")
+        self.assertEqual(a.format_check(report).splitlines()[0], f"declarations: invalid ({len(report['errors'])} problems)")
         self.assertEqual(self.check()["total_errors"], 0)
 
     def test_official_and_unofficial_targets_and_cli_exit_codes(self):
@@ -369,7 +369,7 @@ class AuthoringTests(unittest.TestCase):
         report = a.check(self.input)
         self.assertEqual(sorted(item["at"] for item in report["errors"]), sorted(stale))
         self.assertEqual(report["total_errors"], 4)
-        self.assertIn("declarations: invalid (4 problem(s))", a.format_check(report))
+        self.assertIn("declarations: invalid (4 problems)", a.format_check(report))
         report = a.check(self.input, runs / "run-001")
         self.assertEqual({item["at"] for item in report["errors"]}, {*stale, *cascade})
         # Following that one report is enough for a valid declaration and a successor run.
@@ -476,6 +476,13 @@ class AuthoringTests(unittest.TestCase):
         for command in ("state-dir", "next", "ground"):
             with self.subTest(command=command, path="dangling.json"):
                 self.assertIn("unsafe-path", self.cli(command, "--input", str(self.root / "dangling.json"))[2])
+
+    def test_deeply_nested_declarations_are_invalid_input_not_an_unknown_failure(self):
+        path = self.root / "deep.json"
+        path.write_text("[" * 200_000)
+        with self.assertRaises(a.r.RevalidationError) as raised:
+            a.project_id(path)
+        self.assertEqual(raised.exception.code, "invalid-input")
 
     def test_a_relative_xdg_state_home_is_ignored_so_the_state_dir_never_depends_on_the_cwd(self):
         import os

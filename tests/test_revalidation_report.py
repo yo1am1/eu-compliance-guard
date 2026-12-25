@@ -47,7 +47,7 @@ class RevalidationReportTests(unittest.TestCase):
     def test_attention_issue_connects_deficiency_project_and_exact_declared_provision(self):
         report = html.unescape(render_report(m.RevalidationBundle.model_validate(self.insufficient_payload())))
         attention = report.split("## Run and retained artifacts", 1)[0]
-        issue = attention.split("### FICTIONAL / SYNTHETIC — Reviewed evidence deficiency", 1)[1].split("### ", 1)[0]
+        issue = attention.split("### Fictional — Reviewed evidence deficiency", 1)[1].split("### ", 1)[0]
         for value in (
             "requirement-example@0: FICTIONAL: retain an accountable ownership record.",
             "requirements.md — Requirement R-7", "obligation-example@0: duty",
@@ -128,7 +128,7 @@ class RevalidationReportTests(unittest.TestCase):
             bundle = run(declaration, parent / "run")
             self.assertEqual(bundle.obligation_dispositions[0].required_method_dispositions[0].outcome, "observed_failure")
             report = html.unescape((parent / "run/report.md").read_text())
-            issue = report.split("### FICTIONAL / SYNTHETIC — Reviewed evidence deficiency", 1)[1].split("### ", 1)[0]
+            issue = report.split("### Fictional — Reviewed evidence deficiency", 1)[1].split("### ", 1)[0]
             for value in (locator, "FICTIONAL-EU-EXAMPLE", "approval owner", "requirements.md — Requirement R-7",
                           "activity-example: Fictional onboarding", "Fictional signed owner approval"):
                 self.assertIn(value, issue)
@@ -139,7 +139,7 @@ class RevalidationReportTests(unittest.TestCase):
         bundle = m.RevalidationBundle.model_validate(supported_payload())
         text = html.unescape(render_report(bundle))
         for value in (
-            "FICTIONAL / SYNTHETIC", "Processing state: partial", "No compliance verdict",
+            "Fictional data", "Processing state: partial", "No compliance verdict",
             "requirement-example@0 → obligation-example@0", "unmapped obligation",
             "requirement-unmapped", "obligation-unmapped", "unresolved", "supported",
             "declared", "assumed", "unknown", "SYNTHETIC", "Exclusions",
@@ -153,7 +153,7 @@ class RevalidationReportTests(unittest.TestCase):
         for family in m.LEGAL_FAMILIES:
             self.assertIn("Family: " + family, text)
         # Every derived record carries the envelope label, including mixed input.
-        self.assertTrue(all(line.startswith("### FICTIONAL / SYNTHETIC")
+        self.assertTrue(all(line.startswith("### Fictional — ")
                             for line in text.splitlines() if line.startswith("### ")))
 
     def test_hostile_markup_urls_paths_and_controls_are_inert(self):
@@ -173,6 +173,46 @@ class RevalidationReportTests(unittest.TestCase):
         self.assertIn("\\u000a", html.unescape(text))
         self.assertIn("\\u202e", html.unescape(text))
 
+    def test_a_list_item_never_starts_markup_of_its_own(self):
+        starts = ["1. forged", "2) forged", "- forged", "+ forged", "* forged", "    code", "---", "===", "# forged", "> forged",
+                  "| a |", "[x](y)", "www.evil.invalid", "mailto:a@b.invalid", "a@1.invalid", "a@12345678901234567890.invalid", "//evil.invalid/a"]
+        payload = bundle_payload()
+        payload["declarations"]["scope"]["exclusions"] = starts
+        text = render_report(m.RevalidationBundle.model_validate(payload))
+        items = text.split("- Exclusions:\n", 1)[1].splitlines()[:len(starts)]
+        self.assertEqual([html.unescape(item) for item in items], ["  - " + item for item in starts])
+        for item in items[:12]:
+            with self.subTest(item=item):
+                body = item.removeprefix("  - ")
+                self.assertTrue(body.startswith("&#") or body[0].isdigit() and body[1:3] == "&#", body)
+        for item in items[12:]:
+            with self.subTest(item=item):
+                self.assertTrue("www&#46;" in item or "&#64;" in item or "&#47;&#47;" in item, item)
+        self.assertIn("mailto&#58;", items[13])
+
+    def test_the_file_reads_as_plain_text_and_states_each_gap_once(self):
+        payload = bundle_payload()
+        payload["declarations"]["requirements"][0]["statement"] = "Fictional: keep art_7 (2)(a) records, for 30 days."
+        bundle = m.RevalidationBundle.model_validate(payload)
+        text = render_report(bundle)
+        self.assertIn("requirement-example@0: Fictional: keep art_7 (2)(a) records, for 30 days.\n", text)
+        self.assertIn(bundle.input_digest, text)
+        self.assertTrue(bundle.gaps)
+        for gap in bundle.gaps:
+            self.assertEqual(sum(html.unescape(line).removeprefix("  ").removeprefix("- ").endswith(gap)
+                                 for line in text[text.index("## Remaining gaps"):].splitlines()), 1, gap)
+            self.assertNotIn("Resolve recorded gap: " + gap, html.unescape(text))
+        self.assertNotIn(": []", text)
+
+    def test_every_gap_and_action_of_the_run_is_kept_when_they_differ(self):
+        payload = bundle_payload()
+        payload["run"]["gaps"] = ["Fictional run-only gap"]
+        payload["gaps"] = ["Fictional assessment-only gap"]
+        payload["next_actions"] = ["Fictional separate action", "Resolve recorded gap: Fictional run-only gap"]
+        tail = render_report(m.RevalidationBundle.model_validate(payload)).split("## Remaining gaps", 1)[1]
+        for value in ("Fictional run-only gap", "Fictional assessment-only gap", "Fictional separate action"):
+            self.assertEqual(tail.count(value), 1, value)
+
     def test_renderer_has_no_evidence_body_io_and_preserves_mixed_labels(self):
         payload = bundle_payload()
         payload["declarations"]["requirements"][0]["synthetic"] = False
@@ -182,7 +222,7 @@ class RevalidationReportTests(unittest.TestCase):
         with patch("builtins.open", side_effect=AssertionError("renderer must not read files")), \
                 patch("pathlib.Path.read_bytes", side_effect=AssertionError("no evidence bodies")):
             report = render_report(bundle)
-        self.assertIn("MIXED DECLARATIONS", report)
+        self.assertIn("mix fictional and real declarations", report)
         self.assertNotIn("RAW-EVIDENCE-SECRET-SENTINEL", report)
         self.assertIn("body excluded", report)
 

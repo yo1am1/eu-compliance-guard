@@ -1,9 +1,11 @@
 """The README's look is a rule, not a habit: one image format, rounded corners, no dead links."""
 from pathlib import Path
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = [ROOT / "README.md", ROOT / "CONTRIBUTING.md", ROOT / "SECURITY.md", *sorted((ROOT / "docs").glob("*.md"))]
+PAGES = [ROOT / "README.md", ROOT / "CONTRIBUTING.md", ROOT / "SECURITY.md", ROOT / "CODE_OF_CONDUCT.md",
+         *sorted((ROOT / "docs").rglob("*.md"))]
 
 
 def links(text: str) -> list[tuple[bool, str]]:
@@ -24,15 +26,27 @@ def links(text: str) -> list[tuple[bool, str]]:
     return found
 
 
+def anchors(text: str) -> set[str]:
+    """The fragment GitHub gives each heading: lower case, punctuation dropped, spaces as hyphens."""
+    found, fenced = set(), False
+    for line in text.splitlines():
+        fenced ^= line.startswith("```")
+        if line.startswith("#") and not fenced:
+            title = line.lstrip("#").strip().lower()
+            found.add("".join(c for c in title if c.isalnum() or c in " -_").replace(" ", "-"))
+    return found
+
+
 class DocsStyleTests(unittest.TestCase):
     def test_every_local_link_and_image_exists(self):
         missing = []
         for page in PAGES:
             for _, target in links(page.read_text(encoding="utf-8")):
-                path = target.split("#")[0]
-                if not path or "://" in target or target.startswith("mailto:"):
+                path, _, anchor = target.partition("#")
+                if "://" in target or target.startswith("mailto:"):
                     continue
-                if not (page.parent / path).exists():
+                file = page.parent / path if path else page
+                if not file.exists() or anchor and anchor not in anchors(file.read_text(encoding="utf-8")):
                     missing.append(f"{page.relative_to(ROOT)} -> {target}")
         self.assertEqual(missing, [])
 
@@ -70,6 +84,23 @@ class DocsStyleTests(unittest.TestCase):
     def test_the_citation_file_names_the_released_version(self):
         from eu_compliance_guard import __version__
         self.assertIn(f"\nversion: {__version__}\n", (ROOT / "CITATION.cff").read_text(encoding="utf-8"))
+
+    def test_the_dependency_notices_name_the_locked_versions(self):
+        """An update of uv.lock (Dependabot's included) must update the notice that ships with it."""
+        locked = {item["name"]: item for item in tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]}
+        expected, todo = {}, ["pydantic"]
+        while todo:
+            name = todo.pop()
+            if name not in expected:
+                expected[name] = locked[name]["version"]
+                todo += [item["name"] for item in locked[name].get("dependencies", ())]
+        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        listed = {}
+        for line in notices.splitlines():
+            cells = [cell.strip() for cell in line.split("|")]
+            if len(cells) == 6 and cells[4].startswith("https://"):
+                listed[cells[1].lower()] = cells[2]
+        self.assertEqual(listed, expected)
 
 
 if __name__ == "__main__":

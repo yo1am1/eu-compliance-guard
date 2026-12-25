@@ -9,17 +9,44 @@ from . import models as m
 MAX_REPORT_BYTES = 16 * 1024 * 1024
 
 
+# ASCII punctuation that Markdown never reads as markup inside a line; the rest is encoded.
+PLAIN = frozenset(" ,;'\"()/-+=%?{}")
+
+
+def _inert(text: str, index: int, digits: int) -> bool:
+    """Whether the character can stand as itself: neither markup, nor part of a link the renderer
+    would make by itself, nor (at the start) a list marker, a rule or an indented block."""
+    char = text[index]
+    if char.isalnum():
+        return True
+    if index == 0 and char in " -+=" or index == digits and char in ".)":
+        return False
+    if char == "/" and "/" in (text[max(0, index - 1):index], text[index + 1:index + 2]):
+        return ":" in text[max(0, index - 2):index]  # "//host" links by itself; after a colon, which is encoded, it does not
+    if char in PLAIN or not char.isascii():
+        return True
+    if char == ".":  # "www." starts an automatic link
+        return text[max(0, index - 3):index].lower() != "www"
+    if char == ":":  # so does a scheme ("https:", "mailto:"), never a time or a digest
+        return text[index + 1:index + 2] in ("", " ") or text[index - 1:index].isdigit()
+    if char == "@":  # and an e-mail address, never the revision in "id@2"
+        rest = text[index + 1:index + 20]
+        after = rest.lstrip("0123456789")
+        return after != rest and (after[:1] in (" ", ":", ";") if after else index + 1 + len(rest) == len(text))
+    return char == "_" and text[index - 1].isalnum() and text[index + 1:index + 2].isalnum()
+
+
 def _text(value: object) -> str:
+    """One value as inert text on one line, readable as it stands: only what could act is encoded."""
     if value is None:
         return "not supplied"
     if not isinstance(value, str):
         value = json.dumps(value, ensure_ascii=False, sort_keys=True)
-    # Encode punctuation before Markdown parsing, including autolink URL delimiters.
+    digits = len(value) - len(value.lstrip("0123456789"))  # "1." and "1)" at the start make a list
     return "".join(
         f"&#92;u{ord(char):04x}" if unicodedata.category(char).startswith("C") or char.isspace() and char != " "
-        else char if char.isalnum() or char == " " else f"&#{ord(char)};"
-        for char in value
-    )
+        else char if _inert(value, index, digits) else f"&#{ord(char)};"
+        for index, char in enumerate(value))
 
 
 class _Report:
@@ -29,7 +56,7 @@ class _Report:
         self.bundle, self.declared = bundle, bundle.declarations
         self.lines: list[str] = []
         self.size = 0
-        self.label = "FICTIONAL / SYNTHETIC — " if bundle.synthetic else "Recorded assessment — "
+        self.label = "Fictional — " if bundle.synthetic else ""
         self.fetched = bool(bundle.source_attempts)
         declared = bundle.declarations
         self.requirements = {item.id: item for item in declared.requirements}
@@ -49,9 +76,18 @@ class _Report:
         self.lines.append(line)
 
     def field(self, name: str, value: object) -> None:
-        self.emit(f"- {name}: {_text(value)}")
+        if not isinstance(value, list) or len(value) == 1:
+            self.emit(f"- {name}: {_text(value[0] if isinstance(value, list) else value)}")
+        elif not value:
+            self.emit(f"- {name}: none recorded")
+        else:
+            self.emit(f"- {name}:")
+            for item in value:
+                self.emit(f"  - {_text(item)}")
 
     def record(self, title: str, item: m.Record, *, exclude: set[str] | None = None) -> None:
+        if self.lines and self.lines[-1]:
+            self.emit()
         self.emit(f"### {self.label}{title}")
         self.emit()
         for key, value in item.model_dump(mode="json", exclude=exclude).items():
@@ -93,7 +129,7 @@ class _Report:
              else "# Offline requirements-to-law revalidation")
         emit()
         if bundle.synthetic:
-            emit("**FICTIONAL / SYNTHETIC DATA, INCLUDING MIXED DECLARATIONS. Every conclusion below is labelled fictional; none establishes real EU duties.**")
+            emit("**Fictional data, including runs that mix fictional and real declarations. Every conclusion below is labelled fictional; none establishes real EU duties.**")
         elif fetched:
             emit("**Recorded local declarations and unauthenticated reviewer attestations. Retrieved official bytes are unreviewed candidates; retrieval establishes neither binding status, completeness, applicability nor currency.**")
         else:
@@ -168,10 +204,7 @@ class _Report:
             field("Coverage gap", "No requirements supplied; declare the project requirements to be assessed.")
         if not obligations:
             field("Coverage gap", "No candidate obligations supplied; identify and review source provisions before mapping requirements.")
-        for gap in bundle.gaps:
-            field("Additional coverage, source or review gap", gap)
-        for action in bundle.next_actions:
-            field("Grounded next review action", action)
+        emit(f"Recorded gaps: {len(bundle.gaps)}, listed under \"Remaining gaps and next actions\" at the end.")
         emit()
 
     def run(self) -> None:
@@ -183,7 +216,7 @@ class _Report:
         field("Project", bundle.project_id)
         field("Input digest", bundle.input_digest)
         field("Manifest digest", bundle.manifest.digest)
-        record("Run", bundle.run)
+        record("Run", bundle.run, exclude={"gaps"})  # listed once, at the end
         emit("[Normalized declarations](input.json) · [Manifest](manifest.json) · [Validated bundle](bundle.json) · [Completion marker](complete.json)")
         emit()
         if bundle.comparison is not None:
@@ -217,7 +250,6 @@ class _Report:
         for fact in facts.values():
             record("Fact", fact)
 
-
     def requirements_and_mappings(self) -> None:
         """Every declared requirement with its assessment and mapping chain."""
         emit, field, record, declared, label, assessments, dispositions, decisions = self.emit, self.field, self.record, self.declared, self.label, self.assessments, self.dispositions, self.decisions
@@ -237,7 +269,6 @@ class _Report:
                 decision = decisions[pin.id]
                 field("Mapping chain", f"{requirement.id}@{requirement.revision} → {pin.id}@{pin.revision} → {disposition.id} → {decision.id}@{decision.revision}")
             emit()
-
 
     def obligation_register(self) -> None:
         """Every candidate obligation, mapped or not, and the declared controls."""
@@ -260,7 +291,6 @@ class _Report:
         for control in declared.controls:
             record("Declared control (no execution)", control)
 
-
     def families(self) -> None:
         """Coverage of the candidate legal families."""
         emit, record, bundle, declared = self.emit, self.record, self.bundle, self.declared
@@ -272,7 +302,6 @@ class _Report:
             record("Supplied family screening", screening)
         for screening in bundle.family_screenings:
             record("Effective family screening", screening)
-
 
     def sources_and_reviews(self) -> None:
         """Source targets, selected sources and their reviews."""
@@ -333,6 +362,8 @@ class _Report:
         emit, field, record, bundle, declared = self.emit, self.field, self.record, self.bundle, self.declared
         emit("## Evidence metadata and accountable reviews")
         emit()
+        if not declared.evidence:
+            emit("No evidence is declared.")
         for selected in declared.evidence:
             record("Declared evidence metadata", selected.evidence)
             field("Selected evidence path (body excluded)", selected.path)
@@ -347,9 +378,11 @@ class _Report:
         emit, field, bundle = self.emit, self.field, self.bundle
         emit("## Remaining gaps and next actions")
         emit()
-        field("Run gaps", bundle.run.gaps)
-        field("Assessment gaps", bundle.gaps)
-        field("Next actions", bundle.next_actions)
+        # Assembly records each gap for the run, the assessment and as an action; it is printed once.
+        gaps = list(dict.fromkeys([*bundle.run.gaps, *bundle.gaps]))
+        field("Recorded gaps, each to be resolved with an accountable reviewer", gaps)
+        restated = {"Resolve recorded gap: " + gap for gap in gaps}
+        field("Other next actions", [action for action in bundle.next_actions if action not in restated])
         emit()
         emit(LEGAL_NOTICE)  # at the end too: a reader who skips to the end still sees it
 

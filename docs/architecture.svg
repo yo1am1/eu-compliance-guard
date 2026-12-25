@@ -6,28 +6,27 @@
       <path d="M0,0 L10,5 L0,10 z" fill="#8b8a84"/>
     </marker>
     <style>
-      .card { fill: #ffffff; stroke: #e4e1d8; stroke-width: 1.2; }
-      .accent { fill: #eef2f7; stroke: #3d5a80; stroke-width: 1.4; }
-      .muted { fill: #f4f2ec; stroke: #e4e1d8; stroke-width: 1; }
-      .h2 { font-size: 14.5px; font-weight: 700; fill: #1d1d1b; }
+      .card { fill: #ffffff; stroke: #dadde3; stroke-width: 1.2; }
+      .accent { fill: #eef2f7; stroke: #1f3f77; stroke-width: 1.4; }
+      .muted { fill: #f4f2ec; stroke: #dadde3; stroke-width: 1; }
+      .h2 { font-size: 14.5px; font-weight: 700; fill: #171a1f; }
       .t { font-size: 12.5px; fill: #45443f; }
-      .s { font-size: 11.5px; fill: #6b6a65; }
-      .code { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #3d5a80; }
-      .tag { font-size: 11px; font-weight: 600; fill: #3d5a80; letter-spacing: .08em; }
-      .pill { fill: #3d5a80; }
+      .s { font-size: 11.5px; fill: #555c67; }
+      .code { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #1f3f77; }
+      .tag { font-size: 11px; font-weight: 600; fill: #1f3f77; }
+      .pill { fill: #1f3f77; }
       .pilltext { font-size: 11.5px; font-weight: 600; fill: #ffffff; }
       .line { stroke: #8b8a84; stroke-width: 1.6; fill: none; }
     </style>
   </defs>
 
-  <rect x="0" y="0" width="1200" height="880" rx="18" fill="#fbfaf7"/>
-  <text x="40" y="48" font-family="Georgia, serif" font-size="30" fill="#1d1d1b">EU Compliance Guard</text>
-  <text x="352" y="47" class="tag">ARCHITECTURE</text>
+  <rect x="0" y="0" width="1200" height="880" rx="18" fill="#fcfcfd"/>
+  <text x="40" y="48" font-weight="600" font-size="28" fill="#171a1f">EU Compliance Guard</text>
   <text x="40" y="74" class="s">A read-only review loop: what the project declares, the law text it relies on, and the code that backs it. A named reviewer decides; the tool records who decided what, against which text.</text>
 
   <!-- Layer 1: ways in -->
   <rect x="40" y="100" width="1120" height="150" rx="12" class="card"/>
-  <text x="58" y="128" class="tag">WAYS IN</text>
+  <text x="58" y="128" class="tag">Ways in</text>
   <text x="58" y="158" class="h2">Claude Code plugin</text>
   <text x="58" y="180" class="t">Band and side panel: the next step</text>
   <text x="58" y="199" class="t">Skills: audit, review a diff, gaps</text>
@@ -56,7 +55,7 @@
 
   <!-- Layer 2: the review loop -->
   <rect x="40" y="290" width="1120" height="200" rx="12" class="accent"/>
-  <text x="58" y="318" class="tag">THE REVIEW LOOP</text>
+  <text x="58" y="318" class="tag">The review loop</text>
   <text x="182" y="318" class="code">eu_compliance_guard</text>
 
   <rect x="58" y="336" width="240" height="134" rx="10" class="card"/>
@@ -99,7 +98,7 @@
 
   <!-- Layer 3: what the loop reads -->
   <rect x="40" y="530" width="360" height="270" rx="12" class="card"/>
-  <text x="58" y="558" class="tag">THE LAW TEXT</text>
+  <text x="58" y="558" class="tag">The law text</text>
   <text x="58" y="586" class="h2">Official hosts only</text>
   <text x="58" y="608" class="t">EUR-Lex and the Publications Office,</text>
   <text x="58" y="627" class="t">legislation.gov.uk for the UK</text>
@@ -112,7 +111,7 @@
   <text x="58" y="778" class="s">suggestions (off by default)</text>
 
   <rect x="420" y="530" width="360" height="270" rx="12" class="card"/>
-  <text x="438" y="558" class="tag">THE PROJECT'S CODE</text>
+  <text x="438" y="558" class="tag">The project's code</text>
   <text x="438" y="586" class="h2">Parsed, never run</text>
   <text x="438" y="608" class="t">Finds the code line behind a fact</text>
   <text x="438" y="627" class="t">A graph of Python and Rust: where</text>
@@ -125,7 +124,7 @@
   <text x="438" y="778" class="s">never instructions</text>
 
   <rect x="800" y="530" width="360" height="270" rx="12" class="card"/>
-  <text x="818" y="558" class="tag">TRUST</text>
+  <text x="818" y="558" class="tag">Trust</text>
   <text x="818" y="586" class="h2">Who decided what, on which text</text>
   <text x="818" y="608" class="t">Decisions signed with the reviewer's</text>
   <text x="818" y="627" class="t">SSH key, bound to the locked law</text>

@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import stat
+import unicodedata
 
 from . import files, models as m, revalidation as r
 from .errors import CodedError
@@ -25,12 +26,50 @@ from .errors import CodedError
 MAX_FILES = 2000
 MAX_FILE_BYTES = 1024 * 1024
 MAX_TOTAL_BYTES = 32 * 1024 * 1024
-SKIP_DIRS = {".git", ".hg", ".svn", ".eu-compliance-guard", "node_modules", ".venv", "venv", "env", "__pycache__",
-             "dist", "build", "target", ".next", ".nuxt", ".tox", ".mypy_cache", ".pytest_cache", "vendor", "coverage"}
-TEXT_SUFFIXES = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rb", ".java", ".kt", ".php", ".cs", ".rs",
-                 ".swift", ".scala", ".html", ".htm", ".vue", ".svelte", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
-                 ".md", ".txt", ".sql", ".tf", ".sh", ".graphql", ".proto", ".xml", ".properties", ".env.example"}
+# Dependency and build folders. Hidden (dot) folders are never read either: .git, .venv, this tool's own.
+SKIP_DIRS = {"node_modules", "venv", "env", "__pycache__", "dist", "build", "target", "vendor", "coverage"}
+TEXT_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rb", ".java", ".kt", ".php", ".cs", ".rs",
+                 ".swift", ".scala", ".dart", ".ex", ".exs", ".kts", ".mts", ".cts", ".astro", ".prisma", ".erb", ".ejs",
+                 ".hbs", ".twig", ".j2", ".jinja", ".html", ".htm", ".vue", ".svelte", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
+                 ".md", ".txt", ".sql", ".tf", ".sh", ".graphql", ".proto", ".xml", ".properties", ".env.example")
 TEXT_NAMES = {"Dockerfile", "Procfile", "Makefile"}
+# Written by a tool, not by the project: a minified library or a lockfile holds every word of the
+# lexicon on a few long lines and says nothing about what the project itself does.
+GENERATED = (".min.js", ".min.mjs", ".min.css", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml")
+TEST_DIRS = {"tests", "test", "testing", "benches", "__tests__", "cypress"}
+TEST_NAMES = {"conftest.py", "tests.py", "tests.rs"}
+
+
+def _project_folder(name: str) -> bool:
+    return name not in SKIP_DIRS and not name.startswith(".")
+
+
+def _project_text(name: str) -> bool:
+    lower = name.lower()
+    return (name in TEXT_NAMES or lower.endswith(TEXT_SUFFIXES)) and not lower.endswith(GENERATED)
+
+
+def is_project_file(path: str) -> bool:
+    """Whether ground, graph and pr-check read this path: a text file the project wrote, outside
+    dependency, build and hidden (dot) folders."""
+    *folders, name = path.split("/")
+    return all(map(_project_folder, folders)) and _project_text(name)
+
+
+def is_test_file(path: str) -> bool:
+    """Test code by its folder (tests, __tests__, benches …) or its name (test_*.py, *_test.go,
+    *.spec.ts, tests.py …). Its data is fixtures, not processing. Names production code also uses are
+    not enough: job_spec.py, or encrypt.py in a folder e2e (end-to-end encryption) that is not at the top."""
+    *folders, name = path.split("/")
+    stem, _, suffix = name.rpartition(".")
+    return (any(part in TEST_DIRS for part in folders) or folders[:1] == ["e2e"] or name in TEST_NAMES
+            or name.startswith("test_") or ".test." in name or ".spec." in name or stem.endswith("_test")
+            or suffix != "py" and stem.endswith("_spec"))
+
+
+def reading_rank(path: str) -> int:
+    """What a reader should see first: the project's code, then its prose and data files, then its tests."""
+    return 2 if is_test_file(path) else 1 if path.endswith((".md", ".txt", ".json")) else 0
 
 # Concept -> terms that suggest it in code. Observable concepts describe technical behaviour.
 CONCEPTS = {
@@ -40,14 +79,14 @@ CONCEPTS = {
                          "diagnosis", "biometric", "heart", "pregnancy", "religion", "ethnicity", "sexual", "disability"}),
     "children": ("Age and children", {"age", "birth", "dob", "minor", "child", "children", "parental", "kid", "teen"}),
     "tracking": ("Cookies and tracking", {"cookie", "cookies", "localstorage", "sessionstorage", "analytics", "tracking",
-                 "tracker", "pixel", "gtag", "ga", "segment", "mixpanel", "amplitude", "hotjar", "fingerprint"}),
+                 "tracker", "pixel", "gtag", "ga", "segment", "mixpanel", "amplitude", "hotjar", "fingerprint", "posthog", "matomo", "sendbeacon"}),
     "consent": ("Consent capture", {"consent", "opt", "optin", "checkbox", "banner", "cmp", "agree", "accept"}),
     "marketing": ("Marketing communications", {"newsletter", "marketing", "campaign", "unsubscribe", "mailchimp",
                   "sendgrid", "promo", "promotion"}),
     "ai": ("AI and model calls", {"llm", "openai", "anthropic", "gpt", "claude", "completion", "complete", "prompt",
            "embedding", "model", "chatbot", "inference"}),
     "third_party": ("Third parties and transfers", {"api", "requests", "fetch", "axios", "webhook", "stripe", "twilio",
-                    "reqwest", "ureq",
+                    "reqwest", "ureq", "httpx", "aiohttp", "urlopen", "boto3",
                     "s3", "bucket", "upload", "vendor", "processor", "endpoint"}),
     "retention": ("Retention and deletion", {"delete", "deletion", "purge", "ttl", "expire", "expiry", "retention",
                   "retain", "days", "max", "remove"}),
@@ -57,6 +96,34 @@ CONCEPTS = {
                  "secret", "tls", "auth", "session", "mfa"}),
     "accessibility": ("Accessibility", {"aria", "alt", "tabindex", "role", "label", "contrast", "a11y"}),
 }
+# Terms specific enough to flag a line on their own; other concept terms need a second one.
+STRONG = {"health", "medical", "diagnosis", "biometric", "pregnancy", "religion", "ethnicity", "sexual", "disability",
+          "bmi", "minor", "parental", "child", "children", "consent", "cookie", "cookies", "llm", "openai", "anthropic",
+          "gpt", "newsletter", "unsubscribe", "subscription", "cancellation", "refund", "withdrawal", "retention",
+          "geolocation", "fingerprint", "analytics", "tracking", "gtag", "mixpanel", "hotjar", "aria", "dob",
+          "phone", "surname", "birthday", "localstorage", "sessionstorage", "posthog", "matomo", "sendbeacon",
+          "mailchimp", "sendgrid", "stripe", "twilio", "a11y",
+          # HTTP clients with an unambiguous name, unlike Python's "requests" (see `graph.HTTP_MODULES`).
+          "reqwest", "ureq", "axios", "httpx", "aiohttp", "urlopen", "boto3"}
+# Words that are health data only about a person: alone they are layout ("font-weight", "height").
+NEEDS_PERSON = {"weight", "height", "heart"}
+# Words that say a line is about a person or a record of one.
+PERSON = {"user", "users", "customer", "customers", "patient", "patients", "person", "member", "members", "account",
+          "accounts", "profile", "consent", "personal", "data", "record", "records", "form"}
+# Children of a tree or a process far outnumber young people in code, so these words count only
+# beside one that is about a person.
+YOUNG = {"child", "children"}
+YOUNG_PERSON = PERSON - {"data", "record", "records"} | {
+    "age", "birth", "birthday", "dob", "parental", "parents", "guardian", "teen", "minor", "kid", "underage", "name", "email",
+    "phone", "privacy", "safety", "under", "years", "registration", "signup", "school", "adult", "adults"}
+# A term beside one of these words, on a line about no person, means something else: a health check,
+# a parcel's tracking number, a version number's "minor", the "kid" that names a signing key.
+MEANS_ELSE = {"health": {"check", "checks", "healthcheck", "probe", "probes", "liveness", "readiness"},
+              "tracking": {"number", "numbers", "issue", "issues", "shipment", "parcel"},
+              "minor": {"major", "patch", "version", "versions", "semver", "release", "revision"},
+              "kid": {"jwt", "jwk", "jwks", "key", "keys", "token", "header", "headers", "span"}}
+# Names that splitting would take apart: `localStorage` is also kept whole, as "localstorage".
+WHOLE_NAMES = {"localstorage", "sessionstorage", "sendbeacon", "openai", "a11y", "boto3", "s3"}
 CONCEPT_TERMS = frozenset(term for _, terms in CONCEPTS.values() for term in terms)
 # Organisational facts are owner decisions or legal positions; code can never show them.
 # Words naming organisational or legal judgements that code cannot show (whole words, any case).
@@ -107,13 +174,16 @@ _RUNS = _Runs()
 
 def _words(text: str) -> list[str]:
     """`_split`, faster: most runs of letters or digits are one word ("return", "Path", "HTTP", "42"),
-    which str methods tell without a character loop; only mixed runs are split by hand."""
+    which str methods tell without a character loop; only mixed runs are split by hand, and those in
+    WHOLE_NAMES are kept beside their parts."""
     words = []
     for run in text.translate(_RUNS).split():
         if run.isdecimal() or (run.isalpha() and (run.isupper() or run[1:].islower())):
             words.append(run)
         else:
             words += _split(run)
+            if run.lower() in WHOLE_NAMES:
+                words.append(run)
     return words
 
 
@@ -164,6 +234,7 @@ class Index:
     digests: dict[str, str] = field(default_factory=dict)
     document_frequency: Counter = field(default_factory=Counter)
     skipped: int = 0  # unreadable, unexaminable, binary or over-limit files, and folders that could not be listed
+    full: bool = False  # a reading limit was reached, so part of the project is not here
     _postings: dict[str, list[int]] | None = field(default=None, repr=False, compare=False)
     _lengths: list[int] | None = field(default=None, repr=False, compare=False)
 
@@ -190,65 +261,76 @@ class Index:
         return self._lengths[position]
 
 
-def _is_text(path: Path) -> bool:
-    return path.name in TEXT_NAMES or "".join(path.suffixes[-2:]) in TEXT_SUFFIXES or path.suffix in TEXT_SUFFIXES
-
-
 def read_project(root: Path, exclude: frozenset[str] = frozenset()) -> tuple[list[tuple[str, bytes, str]], int]:
     """Text files below root as (relative path, bytes, text), sorted, plus a count of what was skipped.
 
     Never follows symlinks; bounded by file count, file size and total bytes; skips binary and
-    non-UTF-8 files and dependency folders. A folder or file that cannot be read is counted, never dropped.
+    non-UTF-8 files and what is not the project's own (`is_project_file`). A folder or file that
+    cannot be read is counted, never dropped. In a project over the limits, tests are left out first.
     """
-    files, skipped, total = [], 0, 0
+    found, skipped = [], 0
 
     def unreadable(_error: OSError) -> None:
         nonlocal skipped
         skipped += 1
 
     for directory, folders, names in os.walk(root, onerror=unreadable, followlinks=False):
-        folders[:] = sorted(name for name in folders if name not in SKIP_DIRS and not name.startswith(".")
+        folders[:] = sorted(name for name in folders if _project_folder(name)
                             and (Path(directory) / name).relative_to(root).as_posix() not in exclude)
         for name in sorted(names):
             path = Path(directory) / name
-            if not _is_text(path) or path.relative_to(root).as_posix() in exclude:
+            if not _project_text(name) or (relative := path.relative_to(root).as_posix()) in exclude:
                 continue
             try:
-                info = os.lstat(path)
+                regular = stat.S_ISREG(os.lstat(path).st_mode)
             except OSError:
                 skipped += 1  # listed but not examinable, e.g. in a folder without search permission
                 continue
-            if not stat.S_ISREG(info.st_mode):  # symlinks, devices and sockets are never read
+            if not regular:  # symlinks, devices and sockets are never read
                 continue
-            if len(files) >= MAX_FILES or total >= MAX_TOTAL_BYTES:
-                skipped += 1
+            if any(unicodedata.category(char) in ("Cc", "Cs") for char in relative):
+                skipped += 1  # a line break or undecodable byte in a name cannot be reported as path:line
                 continue
-            raw = _read_capped(path)
-            if raw is None or b"\0" in raw[:4096]:
-                skipped += 1
-                continue
-            try:
-                text = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                skipped += 1
-                continue
-            total += len(raw)
-            files.append((path.relative_to(root).as_posix(), raw, text))
-    return files, skipped
+            found.append((relative, path))
+    files, total = [], 0
+    for position in sorted(range(len(found)), key=lambda at: (reading_rank(found[at][0]), at)):
+        relative, path = found[position]
+        if len(files) >= MAX_FILES or total >= MAX_TOTAL_BYTES:
+            skipped += 1
+            continue
+        raw = _read_capped(path)
+        if raw is None or b"\0" in raw[:4096]:
+            skipped += 1
+            continue
+        try:
+            text = raw.decode("utf-8-sig")  # a byte order mark is not code
+        except UnicodeDecodeError:
+            skipped += 1
+            continue
+        total += len(raw)
+        files.append((position, relative, raw, text))
+    return [(relative, raw, text) for _, relative, raw, text in sorted(files, key=lambda item: item[0])], skipped
 
 
-def build_index(root: Path, exclude: frozenset[str] = frozenset()) -> Index:
-    """Read text files below root without following symlinks; bounded by file count and bytes."""
+def build_index(root: Path, exclude: frozenset[str] = frozenset(),
+                project: tuple[list[tuple[str, bytes, str]], int] | None = None) -> Index:
+    """Index the project's lines; `project` is what `read_project` returned, when already read."""
     index = Index(root=root)
-    files, index.skipped = read_project(root, exclude)
+    files, index.skipped = project or read_project(root, exclude)
+    index.full = index.skipped > 0 and (len(files) >= MAX_FILES or sum(len(raw) for _, raw, _ in files) >= MAX_TOTAL_BYTES)
     for relative, raw, text in files:
         index.digests[relative] = m.content_digest(raw)
         for number, content in enumerate(_lines(text), 1):
             terms = Counter(tokens(content))
             if terms:
-                index.lines.append(Line(relative, number, content.strip()[:200], terms))
+                index.lines.append(Line(relative, number, printable(content.strip()[:200]), terms))
                 index.document_frequency.update(set(terms))
     return index
+
+
+def printable(text: str) -> str:
+    """Project text on one safe line: a control character in it (ESC, a carriage return) becomes a space."""
+    return text if text.isprintable() else "".join(" " if unicodedata.category(char) == "Cc" else char for char in text)
 
 
 def base_forms(term: str) -> set[str]:
@@ -287,6 +369,32 @@ def explain(matched: list[dict]) -> str:
 
 def concepts_of(terms) -> list[str]:
     return [key for key, (_, vocabulary) in CONCEPTS.items() if vocabulary & set(terms)]
+
+
+def concepts_in(line: str) -> list[str]:
+    """Concepts a line touches: a strong term, or two terms of one concept. Next to personal data,
+    one special-category term ("weight", "height") or a web address (sending it to a third party)
+    is enough: `{"email": user.email, "weight": user.weight_kg}` posted to "https://ads.example"."""
+    return term_concepts(set(tokens(line)))
+
+
+def term_concepts(terms: set[str]) -> list[str]:
+    """`concepts_in` for text already split into terms, so a caller can tokenize a file once."""
+    if terms.isdisjoint(CONCEPT_TERMS):
+        return []
+    telling = terms - NEEDS_PERSON
+    if terms.isdisjoint(PERSON):
+        telling -= {term for term, others in MEANS_ELSE.items() if terms & others}
+    if not terms & YOUNG_PERSON:
+        telling -= YOUNG
+    found = {key for key, (_, vocabulary) in CONCEPTS.items()
+             if (hits := vocabulary & telling) and (len(hits) >= 2 or hits & STRONG)}
+    if "personal_data" in found:
+        if CONCEPTS["special_category"][1] & terms:
+            found.add("special_category")
+        if terms & {"http", "https"}:
+            found.add("third_party")
+    return [key for key in CONCEPTS if key in found]
 
 
 def search(index: Index, query: list[str], top: int = 3, k1: float = 1.2, b: float = 0.75) -> list[dict]:
@@ -391,7 +499,8 @@ def ground(path: str | os.PathLike, top: int = 3) -> dict:
     changed or is missing (stale), and touchpoints no fact covers."""
     path = Path(path)
     declared, root = _declarations(path)
-    index = build_index(root, _own_files(path, root, declared))
+    project = read_project(root, _own_files(path, root, declared))
+    index = build_index(root, project=project)
     facts = {fact.id: fact for fact in m.scope_facts(declared.scope)}
     current = _current_evidence(path, declared)
     # Only the cited lines of unchanged files are accounted for: the rest of a cited file, and the
@@ -418,16 +527,20 @@ def ground(path: str | os.PathLike, top: int = 3) -> dict:
                            else "ask the owner; code cannot show this" if not observable
                            else "no code evidence found; ask the owner")})
     undeclared, accounted = [], covered | cited
-    for key, (label, vocabulary) in CONCEPTS.items():
-        hits = [line for line in index.lines if len(vocabulary & line.terms.keys()) >= 2
-                and f"{line.path}:{line.number}" not in accounted]
+    touching: dict[str, list[Line]] = {}
+    for line in index.lines:
+        for key in term_concepts(set(line.terms)):  # pr-check's rule, so both name the same lines
+            touching.setdefault(key, []).append(line)
+    for key, (label, _) in CONCEPTS.items():
+        hits = sorted((line for line in touching.get(key, ()) if f"{line.path}:{line.number}" not in accounted),
+                      key=lambda line: reading_rank(line.path))
         if hits:
             undeclared.append({"concept": key, "label": label, "count": len(hits),
                                "examples": [f"{line.path}:{line.number}  {line.text}" for line in hits[:3]]})
     # Data flows from the project graph: a candidate inside one carries its path, and a flow no
     # pinned evidence lies on is listed for review. Possible paths only; never a finding.
     from . import graph
-    flows = graph.flows(graph.build_graph(root, _own_files(path, root)))
+    flows = graph.flows(graph.build_graph(root, project=project))
     for flow in flows:
         flow["covered"] = graph.covers(flow, cited)
     for result in results:
@@ -436,13 +549,18 @@ def ground(path: str | os.PathLike, top: int = 3) -> dict:
             if through is not None:
                 candidate["path"] = [{"name": hop["name"], "location": hop["location"]} for hop in through["hops"]]
                 candidate["path_provenance"] = through["provenance"]
-    return {"root": str(root), "files": len(index.digests), "skipped": index.skipped, "facts": results,
-            "undeclared": undeclared,
-            "flows": [{key: value for key, value in flow.items()} for flow in flows]}
+    return {"root": str(root), "files": len(index.digests), "skipped": index.skipped, "full": index.full,
+            "facts": results, "undeclared": undeclared, "flows": flows}
+
+
+SHOWN_FLOWS = 25  # in text; the most reliable and shortest come first
 
 
 def format_ground(report: dict) -> str:
     lines = [f"indexed {report['files']} files under the files root ({report['skipped']} skipped)"]
+    if report["full"]:
+        lines.append(f"The project is over the reading limits ({MAX_FILES} files, {MAX_TOTAL_BYTES // 1024 ** 2} MB), so part "
+                     "of it was not searched: code is read first, then documents and data, then tests.")
     for fact in report["facts"]:
         stale = ", pinned evidence changed or missing" if fact["stale"] else ""
         lines.append(f"\nfact {fact['fact']} ({fact['basis']}{stale}): {fact['key']}")
@@ -461,11 +579,15 @@ def format_ground(report: dict) -> str:
         lines.append("\npossible touchpoints no fact covers:")
         for item in report["undeclared"]:
             lines.append(f"  {item['label']} ({item['count']}): " + " | ".join(item["examples"]))
-    uncovered = [flow for flow in report.get("flows", []) if not flow["covered"]]
+    uncovered = [flow for flow in report["flows"] if not flow["covered"]]
     if uncovered:
         lines.append("\ndata flows no fact covers (possible paths from static parsing):")
-        from .graph import describe_flow
-        lines += [f"  {describe_flow(flow)}" for flow in uncovered]
+        from .graph import MAX_FLOWS, describe_flow
+        lines += [f"  {describe_flow(flow)}" for flow in uncovered[:SHOWN_FLOWS]]
+        if len(uncovered) > SHOWN_FLOWS:
+            lines.append(f"  … and {len(uncovered) - SHOWN_FLOWS} more; --json lists them")
+        if len(report["flows"]) == MAX_FLOWS:
+            lines.append(f"  Only the first {MAX_FLOWS} flows are kept; there may be more.")
     lines.append("\nCandidates are search results, not findings. Confirm each before --apply; no output is a compliance conclusion.")
     return "\n".join(lines)
 

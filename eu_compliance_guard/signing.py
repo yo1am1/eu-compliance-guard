@@ -70,8 +70,14 @@ def _signatures(declarations: Path) -> Path:
 
 
 def check_principal(principal: str) -> None:
-    if not principal or any(char.isspace() for char in principal) or len(principal) > 256:
+    if not principal or not principal.isprintable() or any(char.isspace() for char in principal) or len(principal) > 256:
         raise SigningError("bad-principal")
+
+
+def shown(name: str) -> str:
+    """A name from a file someone else may have written, for a terminal: quoted and escaped when it holds
+    a space, a control character or a text-direction mark, so it cannot repaint or imitate our output."""
+    return name if name.isprintable() and " " not in name else ascii(name)
 
 
 def ssh_sign(data: bytes, key: str, namespace: str) -> str:
@@ -91,14 +97,24 @@ def ssh_sign(data: bytes, key: str, namespace: str) -> str:
 
 
 def ssh_verify(data: bytes, armored: str, allowed_signers: str, principal: str, namespace: str) -> bool:
+    """False only when ssh-keygen refused the signature. An allowed-signers file that cannot be read, or an
+    ssh-keygen that cannot run, is an error: it says nothing about the signature."""
+    if os.path.isdir(allowed_signers) or not os.access(allowed_signers, os.R_OK):
+        raise SigningError("io-failed")
+    try:
+        check_principal(principal)
+    except SigningError:
+        return False  # no name we ever sign with; one too long would stop ssh-keygen from starting at all
     with tempfile.TemporaryDirectory(prefix="eucg-verify-") as scratch:
         sig = Path(scratch) / "message.sig"
         try:
             sig.write_text(armored, encoding="ascii")
             done = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", allowed_signers, "-I", principal, "-n", namespace,
                                    "-s", str(sig)], input=data, capture_output=True, timeout=TIMEOUT)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except ValueError:  # not ASCII armor, or a name that cannot be an argument
             return False
+        except (OSError, subprocess.SubprocessError):
+            raise SigningError("signing-failed") from None
         return done.returncode == 0
 
 
@@ -134,8 +150,8 @@ def verify(declarations: str | os.PathLike, allowed_signers: str, lock_path: str
                 raise OSError("not a regular file")
             stored = json.loads(raw.content.decode("utf-8"))
             payload, principal, armored = stored["payload"], stored["principal"], stored["signature"]
-            decision_id = payload["decision"]["id"]
-        except (OSError, ValueError, KeyError, TypeError, r.RevalidationError):
+            decision_id, signed_bytes = payload["decision"]["id"], _canonical(payload)
+        except (OSError, ValueError, KeyError, TypeError, RecursionError, r.RevalidationError):
             results.append({"decision": file.stem, "signature": "invalid", "changed": ["unreadable signature file"]})
             continue
         if decision_id != file.stem:
@@ -143,7 +159,7 @@ def verify(declarations: str | os.PathLike, allowed_signers: str, lock_path: str
             results.append({"decision": file.stem, "signature": "invalid", "changed": ["file holds another decision"]})
             continue
         valid = isinstance(principal, str) and isinstance(armored, str) and \
-            ssh_verify(_canonical(payload), armored, allowed_signers, principal, NAMESPACE)
+            ssh_verify(signed_bytes, armored, allowed_signers, principal, NAMESPACE)
         try:
             current = record(path, decision_id, lock)
             changed = [part for part in ("decision", "obligation", "law", "evidence") if current[part] != payload.get(part)]
@@ -167,17 +183,17 @@ def format_verify(results: list[dict]) -> str:
     lines = []
     for item in results:
         if item["signature"] == "missing":
-            lines.append(f"- {item['decision']}: reviewed but not signed")
+            lines.append(f"- {shown(item['decision'])}: reviewed but not signed")
         elif item["signature"] != "valid":
-            lines.append(f"- {item['decision']}: signature INVALID for this allowed-signers file" +
+            lines.append(f"- {shown(item['decision'])}: signature INVALID for this allowed-signers file" +
                          (f" ({', '.join(item['changed'])})" if item.get("changed") else ""))
         elif item["changed"]:
-            lines.append(f"- {item['decision']}: signed by {item['principal']}, but since then changed: {', '.join(item['changed'])}"
+            lines.append(f"- {shown(item['decision'])}: signed by {shown(item['principal'])}, but since then changed: {', '.join(item['changed'])}"
                          " — review and sign again")
         elif not item.get("law_pinned", True):
-            lines.append(f"- {item['decision']}: signed by {item['principal']}; decision and evidence unchanged, but the "
+            lines.append(f"- {shown(item['decision'])}: signed by {shown(item['principal'])}; decision and evidence unchanged, but the "
                          "signature pins no article text (signed without eu-law.lock): run lock and sign again")
         else:
-            lines.append(f"- {item['decision']}: signed by {item['principal']}; decision, law and evidence unchanged")
+            lines.append(f"- {shown(item['decision'])}: signed by {shown(item['principal'])}; decision, law and evidence unchanged")
     lines.append("A signature shows who recorded a decision against which text; it is not a compliance verdict.")
     return "\n".join(lines)

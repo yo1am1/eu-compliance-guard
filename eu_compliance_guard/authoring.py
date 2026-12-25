@@ -18,6 +18,7 @@ from typing import Literal, get_args, get_origin
 from pydantic import ValidationError
 
 from . import models as m, revalidation as r
+from .notice import counted
 
 DEFAULT_PATH = ".eu-compliance-guard/declarations.json"
 MAX_PROBLEMS = 50
@@ -115,7 +116,7 @@ def project_id(path: str | os.PathLike) -> str:
         raise r.RevalidationError("io-failed" if observed.availability == "missing" else "unsafe-path")
     try:
         value = json.loads(observed.content).get("project_id")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         raise r.RevalidationError("invalid-input") from None
     if not isinstance(value, str) or not ID.fullmatch(value):
         raise r.RevalidationError("invalid-input")
@@ -218,7 +219,7 @@ def _check(path, previous) -> dict:
             if not errors:
                 observations = _observe_selected(declared, fd, name, errors, warnings, files)
     except FileNotFoundError:
-        errors.append({"at": "(file)", "problem": "declarations file or its folder was not found"})
+        errors.append({"at": "(file)", "problem": "declarations file or its folder was not found; `init` creates one, --input names another"})
         return report
     except OSError:
         errors.append({"at": "(file)", "problem": "declarations file could not be opened safely (symlink or permissions)"})
@@ -230,10 +231,10 @@ def _check(path, previous) -> dict:
         warnings.append({"at": "obligations", "problem": "empty: requirements cannot be mapped to candidate obligations"})
     unmapped = [index for index, item in enumerate(declared.requirements) if not item.obligation_refs]
     if unmapped:
-        warnings.append({"at": "requirements", "problem": f"{len(unmapped)} requirement(s) have no obligation_refs"})
+        warnings.append({"at": "requirements", "problem": f"{counted(len(unmapped), 'requirement')} without obligation_refs"})
     uncertain = sum(item.basis in ("assumed", "unknown") for item in m.scope_facts(declared.scope))
     if uncertain:
-        warnings.append({"at": "scope", "problem": f"{uncertain} fact occurrence(s) are assumed or unknown and stay review gaps"})
+        warnings.append({"at": "scope", "problem": f"{counted(uncertain, 'fact occurrence')} assumed or unknown: these stay review gaps"})
     prior = None
     if previous is not None:
         revisions, prior = _previous_problems(declared, previous)
@@ -531,7 +532,7 @@ def _revision_cascade(old: m.RevalidationInput, declared: m.RevalidationInput, r
 
 def format_check(report: dict) -> str:
     total, listed = report["total_errors"], len(report["errors"])
-    lines = ["declarations: " + ("valid" if report["valid"] else f"invalid ({total} problem(s)"
+    lines = ["declarations: " + ("valid" if report["valid"] else f"invalid ({counted(total, 'problem')}"
                                  + (f"; the first {listed} are listed)" if total > listed else ")"))]
     if "counts" in report:
         lines.append("counts: " + ", ".join(f"{value} {key}" for key, value in report["counts"].items()))

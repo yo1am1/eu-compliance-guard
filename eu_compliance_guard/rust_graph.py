@@ -5,7 +5,8 @@ modules, functions, methods (`Type.method`), structs, enums and traits, `use` tr
 expressions. Calls resolve like the Python side: this file's items, then `use` imports and
 modules of the same crate, then a unique name in the project, else up to five ambiguous
 candidates. Macros are not expanded and generics are skipped, so some calls are missed; every
-path stays a possible path. Code under `#[cfg(test)]` or `#[test]` is test code and is left out.
+path stays a possible path. Code that only a test build compiles (`#[cfg(test)]`, `#![cfg(test)]`,
+`#[test]`) is left out.
 Nothing is compiled or run.
 """
 from __future__ import annotations
@@ -31,6 +32,7 @@ STD_METHODS = frozenset({
     "chain", "zip", "rev", "take", "skip", "join", "split", "trim", "starts_with", "ends_with", "parse", "lock", "read",
     "write", "await", "poll", "boxed", "to_vec", "copied", "cloned", "flatten", "first", "last", "entry", "or_insert",
     "or_default", "with_capacity", "capacity", "clear", "sort", "sort_by", "dedup", "retain", "replace", "take_while"})
+TEST_MARKERS = frozenset({"test", "rstest", "test_case", "wasm_bindgen_test"})
 MAX_TOKENS = 2_000_000
 MAX_KEY = 40
 
@@ -185,6 +187,60 @@ def _ahead(tokens, index: int, values: tuple[str, ...]) -> int:
     return next((at for at in range(index, stop) if tokens[at][1] in values), stop - 1 if stop else 0)
 
 
+def _header_end(tokens, index: int) -> int:
+    """The `{` or `;` that ends the item header read from index. One inside brackets (`[u8; 4]`,
+    `Foo<{ N }>`) belongs to a type; at most MAX_HEADER tokens are searched."""
+    stop, opened = min(len(tokens), index + MAX_HEADER), []
+    while index < stop:
+        value = tokens[index][1]
+        if value in ("(", "[") or value == "<" and opened[-1:] in ([], ["<"]):  # `[u8; 1 << 3]` shifts, opens nothing
+            opened.append(value)
+        elif value in (")", "]"):
+            while opened and opened.pop() == "<":
+                pass
+        elif value == ">" and opened[-1:] == ["<"]:
+            opened.pop()
+        elif not opened and value in ("{", ";"):
+            break
+        index += 1
+    return index
+
+
+def _outside_tests(tokens, index: int, stop: int) -> tuple[bool | None, int]:
+    """(value, next index) of the `cfg` predicate at index when the crate is not built for tests:
+    False means only test builds compile the code; None depends on features or the platform."""
+    name = tokens[index][1]
+    index += 1
+    if name not in ("all", "any", "not") or index >= stop or tokens[index][1] != "(":
+        return (False if name == "test" else None), index
+    values = []
+    while index < stop and tokens[index][1] != ")":
+        if tokens[index][0] == "ident":
+            value, index = _outside_tests(tokens, index, stop)
+            values.append(value)
+        else:
+            index += 1
+    if name == "not":
+        value = None if values[:1] in ([], [None]) else not values[0]
+    else:
+        decisive = name == "any"  # one true settles any(), one false settles all()
+        value = decisive if decisive in values else None if None in values else not decisive
+    return value, index + 1
+
+
+def _test_gate(tokens, opening: int, close: int) -> bool:
+    """Whether the attribute between these brackets leaves its item to test builds: a test marker
+    (`test`, `tokio::test`, `rstest`) or a `cfg` that is false in every other build."""
+    head = opening + 1
+    while head + 1 < close and tokens[head][0] == "ident" and tokens[head + 1][1] == "::":
+        head += 2
+    if head >= close or tokens[head][0] != "ident":
+        return False
+    if tokens[head][1] == "cfg" and head == opening + 1:
+        return head + 2 < close and _outside_tests(tokens, head + 2, close)[0] is False
+    return tokens[head][1] in TEST_MARKERS and tokens[head + 1][1] != "="
+
+
 MAX_GENERICS = 256  # tokens; real generic arguments are far shorter, and a cap keeps reading linear
 
 
@@ -260,6 +316,7 @@ def read_file(path: str, text: str) -> dict:
     calls: list[tuple[str, str | None, str, int]] = []
     uses: list[tuple[str, list[str], str]] = []
     modules: list[str] = []  # `mod name;` declarations
+    test_modules: list[str] = []  # the same, compiled for tests only
     scopes: list[tuple[str, int, str | None]] = []  # (qualname prefix, closing token index, nearest impl type)
     functions: list[tuple[str, int]] = []  # enclosing functions: (qualname, closing token index)
     test_next = False
@@ -275,12 +332,14 @@ def read_file(path: str, text: str) -> dict:
         if kind == "punct" and value == "#" and index + 1 < len(tokens) and tokens[index + 1][1] in ("[", "!"):
             opening = index + 1 if tokens[index + 1][1] == "[" else index + 2
             close = _matching(opening)
-            # `feature = "test"` names a feature and `not(test)` gates production code: neither is test code.
-            words = [token[1] for token in tokens[opening + 1:close] if token[0] != "str"]
-            head = words[:words.index("(")] if "(" in words else words  # test, tokio::test, cfg
-            negated = any(words[at:at + 3] == ["not", "(", "test"] for at in range(len(words)))
-            if head[-1:] == ["test"] or (head == ["cfg"] and "test" in words and not negated):
-                test_next = True
+            if _test_gate(tokens, opening, close):
+                if opening == index + 1:
+                    test_next = True
+                elif scopes or functions:  # `#![cfg(test)]` is about the block it stands in: skip its rest
+                    index = min(closing for _, closing, *_ in (*scopes[-1:], *functions[-1:])) + 1
+                    continue
+                else:  # the whole file
+                    return {"items": [], "calls": [], "uses": [], "modules": [], "test_modules": [], "tokens": tokens}
             index = close + 1
             continue
         if kind != "ident":
@@ -289,6 +348,7 @@ def read_file(path: str, text: str) -> dict:
         following = tokens[index + 1] if index + 1 < len(tokens) else ("", "", line)
         if value == "macro_rules" and following[1] == "!":
             index = _matching(_ahead(tokens, index, ("{", "(", "["))) + 1
+            test_next = False
             continue
         if value == "pub" and following[1] == "(":
             index = _matching(index + 1) + 1  # pub(crate), pub(in path): a visibility, which names no code
@@ -302,17 +362,17 @@ def read_file(path: str, text: str) -> dict:
             if test_next:
                 # Skip the whole test item.
                 test_next = False
-                end = _ahead(tokens, index, ("{", ";"))
+                end = min(_header_end(tokens, index + 1), len(tokens) - 1)
+                if value == "mod" and tokens[end][1] == ";" and not scopes:
+                    test_modules.append(following[1])
                 index = (_matching(end) if tokens[end][1] == "{" else end) + 1
                 continue
             if value == "impl":
-                end = index + 1
-                if end < len(tokens) and tokens[end][1] == "<":
-                    end = _skip_generics(tokens, end)
-                header = []
-                while end < len(tokens) and tokens[end][1] not in ("{", ";") and end - index < MAX_HEADER:
-                    header.append(tokens[end])
-                    end += 1
+                start = index + 1
+                if start < len(tokens) and tokens[start][1] == "<":
+                    start = _skip_generics(tokens, start)
+                end = _header_end(tokens, start)
+                header = tokens[start:end]
                 words = [token[1] for token in header]
                 if "where" in words:
                     header = header[:words.index("where")]
@@ -336,17 +396,7 @@ def read_file(path: str, text: str) -> dict:
                 continue
             name = following[1]
             qualname = f"{prefix}.{name}" if prefix else name
-            end = index + 2
-            depth = 0
-            while end < len(tokens) and end - index < MAX_HEADER:
-                token = tokens[end][1]
-                if token in ("(", "[", "<"):
-                    depth += 1
-                elif token in (")", "]", ">"):
-                    depth -= 1
-                elif depth <= 0 and token in ("{", ";"):
-                    break
-                end += 1
+            end = _header_end(tokens, index + 2)
             if value == "mod":
                 if end < len(tokens) and tokens[end][1] == "{":
                     if len(scopes) < MAX_NESTING:
@@ -394,7 +444,8 @@ def read_file(path: str, text: str) -> dict:
                 if known and not (qualifier == "." and value in STD_METHODS):
                     calls.append((functions[-1][0], qualifier, value, line))
         index += 1
-    return {"items": items, "calls": calls, "uses": uses, "modules": modules, "tokens": tokens}
+    return {"items": items, "calls": calls, "uses": uses, "modules": modules,
+            "test_modules": test_modules, "tokens": tokens}
 
 
 def item_words(tokens, item: dict) -> list[str]:

@@ -129,6 +129,27 @@ class ScorecardTests(unittest.TestCase):
         self.assertEqual(s.format_text(s.score(bundle)), s.format_text(s.score(bundle)))
         self.assertEqual(m.parse_record(m.Scorecard, first), s.score(bundle))
 
+    def test_a_fact_step_is_named_by_the_declared_words_when_they_are_given(self):
+        requirement = self.payload["requirements"][1]
+        fact = next(item for item in self.payload["scope"]["roles"] if item["basis"] == "unknown")
+        fact["key"] = "Fictional cookie\x1b[2J\nlifetime"
+        requirement["fact_refs"] = [{"id": fact["id"], "revision": fact["revision"]}]
+        bundle = assemble(self.payload, self.root)
+        card = s.score(bundle)
+        self.assertEqual(s.step_title(card.next_step), "Confirm fact-unknown")
+        self.assertEqual(s.step_title(card.next_step, bundle.declarations), 'Confirm "Fictional cookie [2J lifetime"')
+        self.assertIn("\nNext: Confirm fact-unknown · unblocks 1 open requirement\n", s.format_text(card))
+        self.assertIn('\nNext: Confirm "Fictional cookie [2J lifetime" · unblocks 1 open requirement\n',
+                      s.format_text(card, bundle.declarations))
+
+    def test_the_first_line_says_when_the_assessment_was_made(self):
+        for date, words in (("2026-11-04", "assessed on the day of the run"), ("2026-11-03", "assessed 1 day before the run"),
+                            ("2026-10-18", "assessed 17 days before the run")):
+            card = self.card()
+            days = (s.date(2026, 11, 4) - s.date.fromisoformat(date)).days
+            line = s.format_text(card.model_copy(update={"assessed_days_before_run": days})).splitlines()[1]
+            self.assertTrue(line.endswith(words), line)
+
     def test_fixture_file_matches_the_synthetic_run(self):
         # The band tests read this file; it must stay what `view` would write.
         current = synthetic_scorecard()
@@ -151,7 +172,7 @@ class ScorecardTests(unittest.TestCase):
         self.assertEqual(alignment.points, 0)
         self.assertEqual((alignment.ceiling.points, alignment.ceiling.technical, alignment.ceiling.unconfirmed_sources),
                          (5, 1, 0))
-        self.assertIn("technical checks this workflow never runs", s.format_text(card))
+        self.assertIn("at most 5/10 in this run: 1 requirement rests on technical checks this workflow never runs.", s.format_text(card))
         self.assertIn(m.ScoreCount(key="technical_not_run", count=1), dimension(card, "reviews").counts)
 
     def test_an_offline_real_source_sets_a_ceiling_with_the_fetch_hint(self):
@@ -251,7 +272,7 @@ class ScorecardTests(unittest.TestCase):
         card = self.card()
         self.assertEqual(card.status, "declarations_incomplete")
         self.assertIsNone(dimension(card, "alignment").points)
-        self.assertIn("not scored: nothing declared", s.format_text(card))
+        self.assertIn("not scored: nothing declared\n", s.format_text(card))
 
     def test_rendered_words_avoid_verdict_vocabulary(self):
         texts = [s.format_text(self.card())]
@@ -326,9 +347,9 @@ class ScoreCliTests(unittest.TestCase):
         code, out, err = self.cli()
         self.assertEqual((code, err), (0, ""))
         self.assertIn(f"run {newer.run.id}", out)
-        self.assertIn("Alignment  ■■■■■□□□□□  5/10  1 of 2 requirements supported  +5 pts: close 1 more", out)
+        self.assertIn("Alignment  ■■■■■□□□□□  5/10  1 of 2 requirements supported; closing 1 more adds 5 points", out)
         self.assertIn("Screening: 0 of 11 families screened (not scored)", out)
-        self.assertTrue(out.startswith("FICTIONAL DATA"))
+        self.assertTrue(out.startswith("Fictional data: "))
         self.assertTrue(out.rstrip().endswith(m.SCORE_NOTICE + "\n" + LEGAL_NOTICE))
         self.assertEqual(banned_words(out), [])
         code, out, err = self.cli("--json", "--top", "2")
@@ -359,16 +380,17 @@ class ScoreCliTests(unittest.TestCase):
     def test_missing_and_corrupt_runs_fail_with_fixed_codes(self):
         empty = self.root / "empty"
         empty.mkdir()
-        self.assertEqual(self.cli(state=empty), (2, "", "eu-compliance-guard: no-run: score failed\n"))
+        code, out, err = self.cli(state=empty)
+        self.assertEqual((code, out, err.splitlines()[0]), (2, "", "eu-compliance-guard: no-run: score failed"))
         run = self.state / "run-20261025T000000Z"
         r.run(self.input, run)
         (run / "report.md").write_text("tampered")
         code, out, err = self.cli("--run", str(run))
         self.assertEqual((code, out), (2, ""))
-        self.assertEqual(err, "eu-compliance-guard: corrupt-run: score failed\n")
+        self.assertEqual(err.splitlines()[0], "eu-compliance-guard: corrupt-run: score failed")
         code, out, err = self.cli("--run", str(self.root / "nowhere"), "--json")
         self.assertEqual((code, out), (2, ""))
-        self.assertTrue(err.startswith("eu-compliance-guard: ") and err.endswith(": score failed\n"))
+        self.assertTrue(err.startswith("eu-compliance-guard: ") and err.splitlines()[0].endswith(": score failed"))
         self.assertNotIn(str(self.root), err)
         with self.assertRaises(SystemExit) as caught, redirect_stderr(io.StringIO()):
             main(["score", "--top", "0"])

@@ -4,8 +4,10 @@ Every command is read-only toward legal conclusions: none of them decides whethe
 
 ## Install and overview
 
-Install with `uv tool install <path-to-checkout>` or `pip install <path-to-checkout>`. This
-provides the `eu-compliance-guard` command (also `python -m eu_compliance_guard`).
+Install with `uv tool install git+https://github.com/yo1am1/eu-compliance-guard`, or from a
+checkout with `uv tool install <path>` or `pip install <path>`. The package is not on PyPI. This
+provides the `eu-compliance-guard` command (also `python -m eu_compliance_guard`). The
+[README](../README.md#quick-start-command-line) has a first session to follow.
 
 | Command | Purpose |
 | --- | --- |
@@ -29,7 +31,7 @@ provides the `eu-compliance-guard` command (also `python -m eu_compliance_guard`
 | `graph [--input <file>] [--json] [--view [--open]]` | Map the project's Python and Rust files, functions, imports, calls and data flows (static) |
 | `export ropa\|dpia [--input <file>] [--format md\|json\|csv] [--output <file>]` | Draft a record of processing activities (Art. 30(1)) or DPIA screening inputs (Art. 35, WP248 criteria) from the declarations |
 | `timeline [--input <file>] [--run <run dir>] [--json]` | List application, entry-into-force and transposition dates quoted from the retained text, reached or upcoming against the assessment date |
-| `seal [--run <run dir>] [--input <file>] [--key <ssh key> --principal <name>]` · `seal --check [--allowed-signers <file>] [--json]` | Append a run to the tamper-evident log `runs.log`; check the chain, the sealed runs and signatures (exit 1 on a break) |
+| `seal [--run <run dir>] [--input <file>] [--key <ssh key> --principal <name>]` · `seal --check [--allowed-signers <file>] [--json]` | Append a run to the tamper-evident log `runs.log`; check the chain, the entries in the last Git commit, each entry's project, the sealed runs and signatures (exit 1 on a break) |
 | `semantic status\|setup [--json]` | Optional semantic ranking of article suggestions: show whether it is on and ready, or download the pinned model once |
 | `mcp [--input <file>]` | Serve `cite_check`, `article_search`, `ground`, `pr_check`, `timeline` and `next_steps` as read-only MCP tools over stdio |
 
@@ -45,9 +47,10 @@ eu-compliance-guard view --run "$runs/run-002" --open
 ```
 
 Exit codes: 0 means the artifacts were published, even when the report is partial
-(`check`: the declarations are valid). 2 means invalid input or an unusable path;
+(`check`: the declarations are valid). 1 means a check found something: `verify`,
+`pack verify`, `seal --check`, `cite-check`, and the commands with `--strict`. 2 means invalid input or an unusable path;
 diagnostics are fixed codes such as `invalid-input` or `output-exists`, never input
-values. Output that cannot be written (a closed pipe or a full disk) is
+values. A line below the code says what to do next. Output that cannot be written (a closed pipe or a full disk) is
 `io-failed: output failed` with exit 2, even when the command's work, such as a published
 run or rewritten declarations, is already done. Characters the console cannot encode are
 printed as backslash escapes. 130 means the run was interrupted.
@@ -192,7 +195,7 @@ screenings withdraw support conservatively.
 
 ## Review progress
 
-`score` (and the top of the HTML view, the band and the panel) shows how far the
+`score` (and the Review progress part of the HTML report, the dashboard and the panel) shows how far the
 recorded review of one run has come. Each meter gives points out of 10 for one stage
 of the review chain. There is no total, sum or average, and no meter is a compliance
 score or verdict: they count recorded review steps of that run only. The decision is
@@ -247,7 +250,9 @@ that the locked text does not have. `/eucg-next` offers this for mapping steps.
 ## Grounding assumptions in the code
 
 `ground` builds a local index of the project's text files: no network, model or
-embeddings, a bounded number of files, and no symlinks or dependency folders. It uses
+embeddings, and no symlinks, dependency, build or hidden (dot) folders, minified files or
+lockfiles. At most 2,000 files or 32 MB are read: code first, then documents and data, then
+tests, and the output says when a limit was reached. It uses
 Okapi BM25 over identifier-split tokens, and a lexicon of legal concepts expands each
 query (tracking, special-category data, children, AI, subscriptions, retention and
 more). For every assumed or unknown fact, and every fact whose pinned evidence changed
@@ -265,8 +270,9 @@ Repeated `--apply` values are all checked first: if one is refused, none is writ
 the imports between files, and the calls between functions. It also lists the concepts
 each function touches (personal data, tracking, AI and others), using the same rule as
 the pull-request check. It only parses code: Python with `ast`, Rust with a small reader of
-its own (2.4) that needs no Rust toolchain. Nothing is imported, compiled or run, links and
-dependency folders are skipped, and a file that does not parse is counted as skipped.
+its own (2.4) that needs no Rust toolchain. Nothing is imported, compiled or run, links,
+dependency and hidden folders are skipped as in `ground`, and a file that cannot be read or
+parsed is counted as skipped.
 
 For Rust, `fn` items are functions; `struct`, `enum`, `trait` and `union` items are classes;
 methods are named `Type.method`. Calls resolve through the file's own items, `use` imports
@@ -275,14 +281,19 @@ a call written as a full path (`crate::net::send()`, `super::super::f()`) resolv
 otherwise up to five candidates are kept as ambiguous. A method call (`.send()`) only reaches
 methods, and common standard-library methods (`.clone()`, `.into()`, `.iter()` …) are never
 linked. Macros are not expanded, so functions generated inside `macro_rules!` are missed.
-Code under `#[cfg(test)]`, `#[test]` or a runtime's test attribute (`#[tokio::test]`), and in
-`tests/` and `benches/`, is left out, whatever its visibility; `#[cfg(not(test))]` code is kept. An imported
+Code that only a test build compiles is left out: `#[test]`, `#[tokio::test]`, a `cfg` that is
+false without `test`, a file or block with `#![cfg(test)]`, the files of a `#[cfg(test)] mod name;`,
+and `tests/` and `benches/`. Code behind `not(test)` or `any(test, feature = "x")` is kept. An imported
 crate's name counts for the functions that use it, so `use reqwest::Client` makes
 `Client::new().post(…)` a third-party call. Python and Rust names are never linked to each
 other. See `docs/decisions/rust-graph.md` for the measurements.
 
 Calls resolve the way Python looks names up: the same file first, then imported names
-and modules (`import module` then `module.f()`, and dotted `pkg.module.f()`). A top-level
+and modules (`import module` then `module.f()`, and dotted `pkg.module.f()`). A method called on `self`, `cls`, `super()` or a
+class name resolves in that class, then in its project base classes. Calls into imported outside
+modules and Python built-ins are never linked to project code. A method called on a value of unknown
+type can only reach methods; one named like a string, list, dict or set method (`get`, `update`) is
+kept only when the file uses a project class that has it, and is always `ambiguous`. A top-level
 `src/` folder is treated as a source root; other source roots fall back to name matches. A name that only matches several definitions elsewhere is labelled
 `ambiguous`, never guessed. The same files always give a byte-identical graph
 (`--json`) with one digest. Static parsing misses dynamic calls, so paths through the
@@ -294,7 +305,7 @@ reaches an AI model, tracking, a third party or marketing. Each hop carries its
 `file:line`, and a flow through an ambiguous call is labelled `ambiguous`. A candidate
 inside a flow shows that path. A flow with no pinned evidence on any of its functions
 is listed under "data flows no fact covers", and pinning a line on it with `--apply`
-accounts for it.
+accounts for it. The text output shows the first 25 such flows; `--json` lists up to 200.
 
 `graph --view [--open]` writes `<state-dir>/views/graph.html`, and the panel's **Graph**
 button opens it. Like the dashboard, it is one static file with no script and no
@@ -320,7 +331,8 @@ output) exits 2 with `invalid-input` instead of passing unread. A merge's combin
 (`git show <merge>`) is screened too: a line added against any parent counts. With
 declarations, it also maps the checked-out Python and Rust code (as `graph` does) and lists each
 data flow whose functions gained an added line, with the facts pinned on that flow, or
-says that no fact covers it. Each counts as an item needing attention. In a monorepo,
+says that no fact covers it. Each counts as an item to look at. Dependency, build, hidden and generated files, and file
+types it does not read, are not screened; the output says how many changed files that was. In a monorepo,
 run it from the repository top with `--input <project>/.eu-compliance-guard/declarations.json`;
 diff paths are matched below that project's folder. To run it on
 every pull request, copy [`examples/github/eu-compliance-guard-pr.yml`](../examples/github/eu-compliance-guard-pr.yml)
@@ -350,9 +362,12 @@ committed with the declarations. After a newer run, for example one with
 the lock. It lists the changed, added and removed articles, then the obligations citing
 them and their applicability decisions and mapped requirements: exactly those need
 review again. An act whose text the newer run did not retain is reported as not compared,
-never as removed, and a lock from another project is refused. Nothing is reopened or
+never as removed, and so is a pin to an annex, a recital or a provision the text does not have. An
+article whose digest differs although the source file is the same is reported as read differently by
+this version of the tool, not as a law change. A lock from another project is refused. Nothing is reopened or
 decided automatically. `--strict` exits 1 when a
-declared obligation cites a changed article, so CI can flag it.
+declared obligation cites a changed article, so CI can flag it. It covers compared articles only:
+pins listed as not compared do not change the exit code, so read that list.
 
 ## Exports
 
@@ -360,9 +375,9 @@ declared obligation cites a changed article, so CI can flag it.
 the controller's establishment and roles, then one entry per declared activity with its
 purpose, data subjects, personal data, lawful basis, recipients, locations and transfers,
 storage and retention. Every fact keeps its basis (observed, declared, assumed, unknown),
-and the record lists its gaps: empty fields, a missing establishment, assumed or unknown facts
-(controller roles included), and the security
-measures, which the declarations do not hold. `export dpia` drafts DPIA screening inputs: the
+and the record lists its gaps: empty fields, a missing establishment, assumed, unknown or
+conflicting facts (controller roles included), undeclared locations and transfers, and what the
+declarations do not hold: the controller's names and contact details and the security measures. `export dpia` drafts DPIA screening inputs: the
 three cases of Article 35(3) (law) and the nine criteria of the WP29 guidelines endorsed by
 the EDPB (WP248 rev.01, guidance), each with the words in the declarations that suggest it.
 Signals are not answers, and "large scale" is never guessed. Both are drafts for a reviewer,
@@ -417,8 +432,12 @@ same run twice changes nothing, and a run id already sealed with other contents 
 `seal --check` reads the log and reports, per entry: whether the chain holds, and whether the
 run is intact, changed since it was sealed, or not on this machine (runs live outside the
 repository, so a colleague's clone has the log but not the runs; that is not a failure). It
-also names local runs that are not sealed. It exits 1 on a broken chain, a changed run or an
-invalid signature. A run id found in several run folders counts as changed if any copy differs
+also names local runs that are not sealed. It exits 1 on a broken chain, a changed run, an entry of
+another project or an invalid signature. In a Git repository it also compares the log with the last
+commit and exits 1 when committed entries were cut or changed; `seal` refuses to add to such a log.
+Entries that were never committed, and a shorter log that was itself committed, are not detected.
+When a sealed run is missing here and an unsealed one exists, it says that it cannot tell whether
+one replaced the other. A run id found in several run folders counts as changed if any copy differs
 from what was sealed. With `--allowed-signers`, an entry without a signature is printed as
 `NOT signed` (the exit code stays the same), and a signer's name is shown only once verified.
 
@@ -433,14 +452,20 @@ rewrite both.
 `cite-check FILE` (or `-` for standard input) checks text an agent wrote against the
 retained official text of the latest run. Every "Article N" it cites must exist in a
 retained act, also when it is written in brackets or Markdown ("(Article 5 GDPR)",
-"**Article 5**"), without a space ("Art.5") or as a range ("Articles 5–7", both ends). Every quotation of three words or more must appear in the article cited just
-before it, word for word, ignoring case, whitespace and the style of quotation marks. A
+"**Article 5**"), without a space ("Art.5") or in a range or list ("Articles 5–7", both
+ends; "Articles 13/14"). Every quotation of three words or more must appear, word for word, in the
+article it is attributed to: the one cited before it in the same sentence, or the one in brackets
+right after it (when both are there, in both), else the one cited after it in the same sentence
+together with any cited earlier in the paragraph, else the last one cited earlier. The comparison ignores case, whitespace and the style of quotation marks. A
 citation followed by an act's name or number ("Article 17 GDPR", "Article 5(3) of the
 ePrivacy Directive", "Article 99 of Regulation (EU) 2016/679") is checked in that act only;
 a well-known act the run did not retain, such as the DSA, is reported as not checked, and
 so is a citation of an act the tool does not recognise ("Article 9 of the Product Liability
-Directive" when that directive is not declared, or "Article 6 of the same Directive"). An act's
-name is read only after the citation, not before it. Only the article is checked: a paragraph
+Directive" when that directive is not declared, or "Article 6 of the same Directive"). An act
+named directly before the citation ("GDPR Article 17", "the AI Act (Article 5)") counts too,
+unless it is there for contrast ("Unlike the GDPR, Article 105"). Text over 1,000,000 characters
+is refused with `capacity-exceeded`; check it in parts. An attribution on its own line below a
+block quotation is not read. Only the article is checked: a paragraph
 or point ("Article 6(9)(z)"), a recital or an annex is not. UK
 citations work the same way: "section 170 of the Data Protection Act 2018", "s. 170 DPA
 2018", "regulation 6 of PECR", "Article 17 UK GDPR". A citation of "the GDPR" is never
@@ -459,9 +484,10 @@ Article suggestions (in the report and the `article_search` tool) use word searc
 a requirement, plus a fixed legal vocabulary, against each article. That misses requirements
 written in everyday words. An optional local embedding model can be merged in:
 
-1. Install the extra: `pip install 'eu-compliance-guard[semantic]'`, or run the CLI once with
-   `uv run --extra semantic …` (for the plugin: the hook's CLI command with `--extra semantic`
-   added; repeat after a plugin update).
+1. Install the extra: `uv tool install --force 'eu-compliance-guard[semantic] @
+   git+https://github.com/yo1am1/eu-compliance-guard'` (on one line), or in a checkout run the CLI
+   once with `uv run --extra semantic …` (for the plugin: the hook's CLI command with
+   `--extra semantic` added; repeat after a plugin update).
 2. Turn it on: `EUCG_SEMANTIC=on`, or `"semantic": true` in
    `~/.config/eu-compliance-guard/config.json`.
 3. `semantic setup` downloads BAAI/bge-small-en-v1.5 (MIT, about 67 MB) from huggingface.co into

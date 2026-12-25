@@ -345,18 +345,21 @@ def points_text(points: int | None) -> str:
 def raise_text(item: m.ScoreDimension) -> str:
     if item.raise_points is None:
         return ""
-    return f"+{item.raise_points} pt{'s' if item.raise_points != 1 else ''}: close {item.raise_by} more"
+    return f"closing {item.raise_by} more adds {item.raise_points} point{'s' if item.raise_points != 1 else ''}"
 
 
 def ceiling_text(ceiling: m.ScoreCeiling, offline: bool) -> str:
+    def rest(count: int) -> str:
+        return f"{count} requirement{' rests' if count == 1 else 's rest'} on "
+
     parts = []
     if ceiling.technical:
-        parts.append(f"{ceiling.technical} rest on technical checks this workflow never runs")
+        parts.append(rest(ceiling.technical) + "technical checks this workflow never runs")
     if ceiling.unconfirmed_sources:
-        parts.append(f"{ceiling.unconfirmed_sources} rest on real sources "
+        parts.append(rest(ceiling.unconfirmed_sources) + "real sources "
                      + ("an offline run cannot confirm (run revalidate --fetch-official)" if offline
                         else "the official retrieval did not confirm"))
-    return f"max reachable in this run: {ceiling.points}/10; " + "; ".join(parts) + "."
+    return f"at most {ceiling.points}/10 in this run: " + "; ".join(parts) + "."
 
 
 def tag_text(item: m.ScoreCount) -> str:
@@ -365,8 +368,8 @@ def tag_text(item: m.ScoreCount) -> str:
 
 STEP_TEXT = {
     "retrieve": "Retrieve the official law text of the declared source targets",
-    "fact": "Confirm fact {subject}",
-    "source": "Read and select the source text of {subject}",
+    "fact": "Confirm {subject}",
+    "source": "Read, select and review the source text of {subject}",
     "applicability": "Record whether {subject} applies",
     "mapping": "Map or remap {subject} to a candidate obligation",
     "review": "Review the evidence for {subject}",
@@ -374,34 +377,44 @@ STEP_TEXT = {
 }
 
 
-def step_title(step: m.ScoreNextStep) -> str:
-    """Fixed words per kind with the step's validated id; never a run's free text."""
-    return STEP_TEXT[step.kind].replace("{subject}", step.subject or "")
+def step_title(step: m.ScoreNextStep, declared: m.RevalidationInput | None = None) -> str:
+    """Fixed words per kind with the step's validated id. With the declarations, a fact is named by
+    its own declared words, on one line and in quotes."""
+    subject = step.subject or ""
+    if declared is not None and step.kind == "fact":
+        subject = next((f'"{nextstep.one_line(item.key)}"' for item in m.scope_facts(declared.scope) if item.id == subject), subject)
+    return STEP_TEXT[step.kind].replace("{subject}", subject)
 
 
 def step_unblocks(step: m.ScoreNextStep) -> str:
-    return f"unblocks {step.unblocks} open requirement{'' if step.unblocks == 1 else 's'}"
+    return nextstep.unblocks_text(step.unblocks)
 
 
-def describe_step(step: m.ScoreNextStep) -> str:
-    return f"{step_title(step)} · {step_unblocks(step)}"
+def describe_step(step: m.ScoreNextStep, declared: m.RevalidationInput | None = None) -> str:
+    return f"{step_title(step, declared)} · {step_unblocks(step)}"
 
 
-def format_text(card: m.Scorecard) -> str:
+def _age_text(days: int | None) -> str:
+    if days is None:
+        return ""
+    return " · assessed " + ("on the day of the run" if days == 0 else f"{days} day{'' if days == 1 else 's'} before the run")
+
+
+def format_text(card: m.Scorecard, declared: m.RevalidationInput | None = None) -> str:
     lines = []
     if card.synthetic:
-        lines.append("FICTIONAL DATA: synthetic run; nothing below concerns a real project.")
-    age = "" if card.assessed_days_before_run is None else f" · assessed {card.assessed_days_before_run} days before run"
+        lines.append("Fictional data: nothing below concerns a real project.")
     lines.append(f"Review progress · run {card.run_id} · {STATUS_LABELS[card.status]} · assembly {card.run_state}"
-                 f" · {'offline' if card.offline else 'official retrieval'}{age}")
+                 f" · {'offline' if card.offline else 'official retrieval'}{_age_text(card.assessed_days_before_run)}")
     if card.attention:
         lines.append("Attention: " + " · ".join(f"{ATTENTION_LABELS[item.key]} ×{item.count}" for item in card.attention))
     for item in card.dimensions:
         ceiling = item.ceiling.points if item.ceiling else None
-        line = (f"{LABELS[item.key]:<10} {bar(item.points, ceiling)} {points_text(item.points):>5}  "
-                f"{item.done} of {item.total} {UNITS[item.key]}")
+        line = f"{LABELS[item.key]:<10} {bar(item.points, ceiling)} {points_text(item.points):>5}"
+        if item.points is not None:
+            line += f"  {item.done} of {item.total} {UNITS[item.key]}"
         hint = raise_text(item)
-        lines.append(line + (f"  {hint}" if hint else ""))
+        lines.append(line + (f"; {hint}" if hint else ""))
         if item.reasons:
             lines.append(" " * 11 + "open: " + " · ".join(tag_text(reason) for reason in item.reasons))
         if item.ceiling:
@@ -422,6 +435,6 @@ def format_text(card: m.Scorecard) -> str:
             lines.append({"not_parent": "Trend unavailable: that run is not this run's recorded parent.",
                           "different_project": "Trend unavailable: that run belongs to another project.",
                           "different_tool_version": "Trend unavailable: different tool version."}[trend.reason])
-    lines.append("Next: " + (describe_step(card.next_step) if card.next_step else "no recorded step is open."))
+    lines.append("Next: " + (describe_step(card.next_step, declared) if card.next_step else "no recorded step is open."))
     lines.append(card.notice)
     return "\n".join(lines)

@@ -12,6 +12,7 @@ decision.
 from __future__ import annotations
 
 from datetime import date
+import itertools
 
 MONTHS = {name: number for number, name in enumerate(
     ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
@@ -21,6 +22,8 @@ KINDS = (("adopt and publish", "transposition"), ("bring into force", "transposi
          ("apply from", "applies"), ("applies from", "applies"), ("apply those measures", "applies"),
          ("apply the measures", "applies"), ("come into force", "in force"), ("comes into force", "in force"),
          ("enter into force", "in force"), ("enters into force", "in force"))
+# These contain "apply from" but say the opposite.
+ENDINGS = ("cease to apply", "ceases to apply", "not apply")
 MAX_QUOTE = 400
 
 
@@ -51,7 +54,11 @@ def _day(word: str) -> str:
 
 
 def _dates(clause: str) -> list[str]:
-    """ISO dates written as '2 August 2026', '11th December 2003' or 'August 2, 2026' in a clause.
+    return [iso for iso, _ in _dated(clause)]
+
+
+def _dated(clause: str) -> list[tuple[str, int]]:
+    """ISO dates, each with the index of its last word, written as '2 August 2026', '11th December 2003' or 'August 2, 2026' in a clause.
 
     A date right after "of" is the date of a cited act ("Directive 2002/21/EC … of 7 March
     2002"), not an application date, and is left out; "as of 2 August 2026" is kept."""
@@ -69,7 +76,7 @@ def _dates(clause: str) -> list[str]:
         if index and words[index - 1].lower() == "of" and (index < 2 or words[index - 2].lower() != "as"):
             continue
         try:
-            found.append(date(int(year), MONTHS[month.lower()], int(day)).isoformat())
+            found.append((date(int(year), MONTHS[month.lower()], int(day)).isoformat(), index + 2))
         except ValueError:
             continue
     return found
@@ -77,7 +84,18 @@ def _dates(clause: str) -> list[str]:
 
 def _kind(clause: str) -> str | None:
     lowered = " ".join(clause.lower().split())
+    for ending in ENDINGS:
+        lowered = lowered.replace(ending, "")
     return next((kind for phrase, kind in KINDS if phrase in lowered), None)
+
+
+def _quote(clause: str, end: int) -> str:
+    """The clause, cut to MAX_QUOTE characters where it is longer; the part shown holds the date ending at `end`."""
+    if len(clause) <= MAX_QUOTE:
+        return clause
+    if end < MAX_QUOTE:
+        return clause[:MAX_QUOTE - 1] + "…"
+    return "…" + clause[end - MAX_QUOTE + 2:end] + "…"
 
 
 def timeline(catalogue: dict[str, dict[str, dict]], assessment_date: str | None = None) -> list[dict]:
@@ -88,10 +106,11 @@ def timeline(catalogue: dict[str, dict[str, dict]], assessment_date: str | None 
                 kind = _kind(clause)
                 if kind is None:
                     continue
-                quote = " ".join(clause.split())
-                for iso in _dates(clause):
+                words = clause.split()
+                quote, ends = " ".join(words), list(itertools.accumulate(len(word) + 1 for word in words))
+                for iso, last in _dated(clause):
                     entries.append({"date": iso, "act": act, "article": key, "kind": kind,
-                                    "quote": quote if len(quote) <= MAX_QUOTE else quote[:MAX_QUOTE - 1] + "…",
+                                    "quote": _quote(quote, ends[last] - 1),
                                     "status": (None if assessment_date is None else
                                                "reached" if iso <= assessment_date else "upcoming")})
     unique = {(entry["date"], entry["act"], entry["article"], entry["quote"]): entry for entry in entries}

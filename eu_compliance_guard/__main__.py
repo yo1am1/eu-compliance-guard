@@ -3,21 +3,77 @@
 import argparse
 import sys
 
+# Every fixed error code, with what to do about it. The text is ours and never holds input.
 _ERROR_CODES = {
-    "invalid-input", "unsafe-path", "capacity-exceeded", "io-failed",
-    "output-exists", "privacy-unavailable", "budget-exceeded", "invalid-output", "retrieval-failed",
-    "incomplete-run", "corrupt-run",
-    "wrong-project", "invalid-revision", "not-observable", "bad-location", "unrelated-line", "no-run",
-    "unknown-id", "unreviewed-decision", "bad-principal", "signing-failed", "pack-conflict", "unsigned-pack",
-    "bad-signature", "unknown-article", "seal-conflict", "invalid-seal-log",
+    "invalid-input": "a file or value has the wrong form; `check` names each problem in the declarations",
+    "unsafe-path": "the path does not exist, leads through a symbolic link or `..`, or may not be read; give the real path",
+    "capacity-exceeded": "the input or the result is over a fixed size limit; use less or smaller input",
+    "io-failed": "a file is missing, or could not be read or written; without declarations yet, start with `init`, "
+                 "else name them with --input",
+    "output-exists": "nothing is overwritten; choose a new path",
+    "privacy-unavailable": "the output's parent must be a private folder (mode 0700), as `state-dir` prints, on Linux or macOS",
+    "budget-exceeded": "the run took longer than its time limit; run it again, or select fewer files",
+    "invalid-output": "the result did not validate, so nothing was published; run `check` on the declarations",
+    "retrieval-failed": "official sources could not be fetched; try again, or run without --fetch-official",
+    "incomplete-run": "that folder holds no completed run; give the folder of a finished `revalidate`",
+    "corrupt-run": "the run's files no longer match its checksums; make a new run with `revalidate`",
+    "wrong-project": "the run belongs to another project; check --input and the run folder",
+    "invalid-revision": "changed records need a higher revision; `check --previous <run>` names them",
+    "not-observable": "code cannot confirm this fact; a person has to state it",
+    "bad-location": "give fact=path:line, with a line of a project file as `ground` prints it",
+    "unrelated-line": "the line shares no words with the fact; choose a candidate `ground` lists",
+    "no-run": "there is no completed run yet: revalidate --input <declarations> --output \"$(eu-compliance-guard state-dir)/run-1\"",
+    "unknown-id": "the declarations hold no record with that ID; look it up there",
+    "unreviewed-decision": "only a decision with a recorded result and a named reviewer can be signed",
+    "bad-principal": "give --principal as one name without spaces, as in the allowed-signers file",
+    "signing-failed": "ssh-keygen must be installed and working; when signing, check the key given with --key",
+    "pack-conflict": "a different record already has an ID from the pack; compare the two and rename one",
+    "unsigned-pack": "check the signature with --allowed-signers, or pass --unsigned",
+    "bad-signature": "the pack's signature is missing or does not verify; `pack verify` says which",
+    "unknown-article": "the act's text has no such article; check the number",
+    "seal-conflict": "this run ID is already sealed with other contents; `seal --check` shows the entry",
+    "invalid-seal-log": "runs.log was changed or cut; run `seal --check` and restore it from Git",
 }
+_MAPPING_CODES = {"bad-mapping": "write it as requirement-id=target-id:Article N, for example req-delete=target-gdpr:Article 17"}
+_SEMANTIC_CODES = {
+    "semantic-not-installed": "install the `semantic` extra; `semantic status` shows how",
+    "model-download-failed": "the model comes from huggingface.co; check the network and try again",
+    "model-digest-mismatch": "the download was not the pinned model and was not kept; try again",
+}
+_INIT_INPUT = "use an ID of letters, digits and ._:- that starts with a letter or digit, a real date as YYYY-MM-DD, and a file path"
+_IMPORT_INPUT = "the file is not of the --kind given: wec is the collector's inspection.json, sarif a SARIF 2.1 log"
 _DEFAULT_INPUT = ".eu-compliance-guard/declarations.json"
+_EPILOG = """\
+first steps, in the project folder:
+  eu-compliance-guard init --project-id my-project
+  eu-compliance-guard check
+  eu-compliance-guard revalidate --input .eu-compliance-guard/declarations.json \\
+      --output "$(eu-compliance-guard state-dir)/run-1"
+  eu-compliance-guard next
+
+exit codes: 0 done; 1 a check found something (verify, pack verify, seal --check, cite-check, and
+--strict); 2 the command could not do its work; 130 interrupted. No exit code is a compliance verdict.
+"""
 
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
-        # argparse's default includes untrusted argument values in diagnostics.
-        self.exit(2, "eu-compliance-guard: invalid-arguments: use --help for supported arguments\n")
+        self.exit(2, f"eu-compliance-guard: invalid-arguments: {self._reason(message)}see {self.prog} --help\n")
+
+    def _reason(self, message: str) -> str:
+        """The part of argparse's message made of our own argument names; the rest can hold untrusted values."""
+        required, one_of = "the following arguments are required: ", "one of the arguments "
+        if message.startswith(required):
+            return f"missing {message.removeprefix(required)}; "
+        if message.startswith(one_of):
+            return f"missing one of {message.removeprefix(one_of).removesuffix(' is required')}; "
+        for action in self._actions:
+            name = "/".join(action.option_strings) or action.metavar or action.dest
+            if message.startswith(f"argument {name}: "):
+                if not action.option_strings:
+                    return "unknown command; " if name == "COMMAND" else f"{name} is not valid; "
+                return f"{name} needs a value, or its value is not valid; "
+        return ""
 
     def print_help(self, file=None) -> None:
         # argparse drops a failed write; help that cannot be written is io-failed like any other output.
@@ -98,9 +154,10 @@ def _discard_stdout() -> None:
 
 def _parser() -> _Parser:
     from . import __version__
-    parser = _Parser(description=__doc__, allow_abbrev=False)
+    parser = _Parser(prog="eu-compliance-guard", description=__doc__, epilog=_EPILOG, allow_abbrev=False,
+                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version", version=f"eu-compliance-guard {__version__}")
-    commands = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND", title="commands", required=True, parser_class=_Parser)
     revalidate = commands.add_parser("revalidate", help="Create a private revalidation report", allow_abbrev=False)
     revalidate.add_argument("--input", required=True, help="Explicit declaration JSON file")
     revalidate.add_argument("--output", required=True, help="New run directory under an existing private parent")
@@ -184,7 +241,7 @@ def _parser() -> _Parser:
     mcp.add_argument("--input", default=_DEFAULT_INPUT, help="Declarations file")
     pack = commands.add_parser("pack", help="Build, sign, verify or import a reusable obligation pack (never a decision)",
                                allow_abbrev=False)
-    packs = pack.add_subparsers(dest="pack_command", required=True, parser_class=_Parser)
+    packs = pack.add_subparsers(dest="pack_command", metavar="COMMAND", title="commands", required=True, parser_class=_Parser)
     build = packs.add_parser("build", help="Draft a pack from this project's obligations", allow_abbrev=False)
     build.add_argument("--input", default=_DEFAULT_INPUT, help="Declarations file")
     build.add_argument("--id", required=True, help="Pack ID")
@@ -277,18 +334,22 @@ class _Exit(Exception):
         self.code = code
 
 
-def _try(work, fallback: str, label: str, known=_ERROR_CODES):
+def _try(work, fallback: str, label: str, more: dict[str, str] = {}):
     """Run a command's work and return its result.
 
-    A failure prints one fixed diagnostic and exits 2: a known error code, else `fallback`. Exception
-    text and unrecognised codes are never echoed, because they may hold private input."""
+    A failure prints one fixed diagnostic and exits 2: a known error code with what to do next, else
+    `fallback`. `more` adds or replaces codes for one command. Exception text and unrecognised codes are
+    never echoed, because they may hold private input."""
     try:
         return work()
     except KeyboardInterrupt:
         raise _Exit(130) from None
     except Exception as error:
-        code = getattr(error, "code", None)
-        print(f"eu-compliance-guard: {code if isinstance(code, str) and code in known else fallback}: {label}", file=sys.stderr)
+        code, known = getattr(error, "code", None), _ERROR_CODES | more
+        code = code if isinstance(code, str) and code in known else fallback
+        print(f"eu-compliance-guard: {code}: {label}", file=sys.stderr)
+        if code in known:
+            print(f"  {known[code]}", file=sys.stderr)
         raise _Exit(2) from None
 
 
@@ -354,6 +415,8 @@ def _mcp(args) -> int:
         return serve(args.input)
     except KeyboardInterrupt:
         return 130
+    except OSError as error:  # the client closed the pipe; a tool's own failure is answered, never raised
+        raise _OutputFailed from error
 
 
 def _state_dir(args) -> int:
@@ -369,7 +432,7 @@ def _init(args) -> int:
         from .authoring import init
         return init(args.path, args.project_id, assessment_date=args.assessment_date,
                     jurisdictions=args.jurisdiction, synthetic=args.synthetic)
-    _emit(str(_try(work, "invalid-input", "init failed")))
+    _emit(str(_try(work, "invalid-input", "init failed", {"invalid-input": _INIT_INPUT})))
     _emit_text("Starter declarations written. Add requirements, facts, source targets and obligations, then run check.")
     return 0
 
@@ -384,6 +447,7 @@ def _check(args) -> int:
 def _lawlock(args) -> int:
     from pathlib import Path
     from . import lawlock
+    from .notice import counted
     from .revalidation import load_input
     default = Path(args.input).parent / lawlock.LOCK_NAME
 
@@ -394,8 +458,11 @@ def _lawlock(args) -> int:
         return built, lawlock.impact(lawlock.read(args.lock or default), built, load_input(args.input))
     built, result = _try(work, args.command + "-failed", args.command + " failed")
     if args.command == "lock":
-        _emit_text(f"{result}: {len(built.entries)} act(s), "
-                   f"{sum(len(item.articles) for item in built.entries)} provision(s) locked from run {built.run_id}.")
+        declared = _try(lambda: load_input(args.input), "lock-failed", "lock failed")
+        missing = sorted({target.id for target in declared.source_targets} - {entry.target_id for entry in built.entries})
+        _emit_text(f"{result}: {counted(len(built.entries), 'act')}, "
+                   f"{counted(sum(len(item.articles) for item in built.entries), 'provision')} locked from run {built.run_id}."
+                   + (f" Not locked, no readable article text: {', '.join(missing)}." if missing else ""))
         return 0
     _show(args.json, result, lawlock.format_impact)
     return 1 if args.strict and result["obligations"] else 0
@@ -463,7 +530,7 @@ def _seal(args) -> int:
 def _semantic(args) -> int:
     from . import semantic
     report = _try(lambda: semantic.setup() if args.action == "setup" else semantic.status(), "semantic-failed",
-                  f"semantic {args.action} failed", {"semantic-not-installed", "model-download-failed", "model-digest-mismatch"})
+                  f"semantic {args.action} failed", _SEMANTIC_CODES)
     _show(args.json, report, semantic.format_status)
     return 0
 
@@ -482,13 +549,16 @@ def _timeline(args) -> int:
 
 def _cite_check(args) -> int:
     from . import citations
+    from .revalidation import RevalidationError
 
     def work():
         if args.file == "-":
-            text = sys.stdin.read(citations.MAX_TEXT)
+            text = sys.stdin.read(citations.MAX_TEXT + 1)
         else:
             with open(args.file, encoding="utf-8") as handle:
-                text = handle.read(citations.MAX_TEXT)
+                text = handle.read(citations.MAX_TEXT + 1)
+        if len(text) > citations.MAX_TEXT:
+            raise RevalidationError("capacity-exceeded")  # never report on a part as if it were the whole
         bundle, acts = _retained_text(args)
         return citations.check(text, acts, citations.act_names(bundle.declarations.source_targets))
     report = _try(work, "cite-check-failed", "cite-check failed")
@@ -498,14 +568,15 @@ def _cite_check(args) -> int:
 
 def _pack(args) -> int:
     from . import packs
+    from .notice import counted
 
     def work():
         """(text, JSON result or None) of one pack subcommand."""
         if args.pack_command == "build":
             built = packs.build(args.input, args.id, args.title, args.obligation, args.revision, args.lock, args.status)
             path = packs.write(built, args.output)
-            return (f"{path}: pack {built.id} revision {built.revision} ({built.status}), {len(built.obligations)} "
-                    f"obligation(s), {len(built.source_targets)} source target(s). Sign it with pack sign after review."), None
+            return (f"{path}: pack {built.id} revision {built.revision} ({built.status}), "
+                    f"{counted(len(built.obligations), 'obligation')}, {counted(len(built.source_targets), 'source target')}. Sign it with pack sign after review."), None
         if args.pack_command == "sign":
             return f"{packs.sign(args.pack, args.key, args.principal)}: pack signed by {args.principal}.", None
         if args.pack_command == "starters":
@@ -523,15 +594,20 @@ def _pack(args) -> int:
 
 def _import(args) -> int:
     from . import imports
-    _, summary = _try(lambda: imports.import_file(args.input, args.file, args.kind), "import-failed", "import-evidence failed")
+    _, summary = _try(lambda: imports.import_file(args.input, args.file, args.kind), "import-failed", "import-evidence failed",
+                      {"invalid-input": _IMPORT_INPUT})
     _show(args.json, summary, imports.format_summary)
     return 0
 
 
 def _accept(args) -> int:
-    from . import mapping
-    result = _try(lambda: mapping.accept(args.input, args.mapping), "accept-failed", "accept failed",
-                  _ERROR_CODES | {"bad-mapping", "unknown-id"})
+    from . import files, mapping
+
+    def work():
+        with files.locked(args.input):
+            return mapping.accept(args.input, args.mapping)
+    result = _try(work, "accept-failed", "accept failed",
+                  _MAPPING_CODES)
     _show(args.json, result, mapping.format_result)
     return 0
 
@@ -562,7 +638,7 @@ def _graph(args) -> int:
 
 
 def _ground(args) -> int:
-    from . import grounding
+    from . import files, grounding
     pins = []
 
     def work():
@@ -573,11 +649,12 @@ def _ground(args) -> int:
             if not separator:
                 raise grounding.GroundingError("bad-location")
             pins.append((fact, location))
-        # Check every pin before writing any, so a refused one leaves the declarations unchanged.
-        for fact, location in pins:
-            grounding.apply(args.input, fact, location, write=False)
-        for fact, location in pins:
-            grounding.apply(args.input, fact, location)
+        with files.locked(args.input):
+            # Check every pin before writing any, so a refused one leaves the declarations unchanged.
+            for fact, location in pins:
+                grounding.apply(args.input, fact, location, write=False)
+            for fact, location in pins:
+                grounding.apply(args.input, fact, location)
     report = _try(work, "ground-failed", "grounding failed")
     if not pins:
         _show(args.json, report, grounding.format_ground)
@@ -611,9 +688,9 @@ def _score(args) -> int:
         run = _run_dir(args)
         bundle = verify_run(run)
         card = scorecard.score(bundle, verify_run(args.against) if args.against is not None else None)
-        return run, card, nextstep.next_steps(bundle, args.top) if args.json else []
-    run, card, steps = _try(work, "score-failed", "score failed")
-    _show(args.json, {"run": run, "scorecard": card.model_dump(mode="json"), "steps": steps}, scorecard.format_text(card))
+        return run, card, nextstep.next_steps(bundle, args.top) if args.json else [], bundle.declarations
+    run, card, steps, declared = _try(work, "score-failed", "score failed")
+    _show(args.json, {"run": run, "scorecard": card.model_dump(mode="json"), "steps": steps}, scorecard.format_text(card, declared))
     return 0
 
 

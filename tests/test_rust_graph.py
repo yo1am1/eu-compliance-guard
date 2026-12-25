@@ -22,6 +22,10 @@ class TokenizerTests(unittest.TestCase):
         result = r.read_file("src/lib.rs", source)
         self.assertEqual([(item["qualname"], item["line"], item["end_line"]) for item in result["items"]], [("real", 2, 2)])
 
+    def test_a_shift_in_an_array_length_does_not_hide_the_next_function(self):
+        source = "#[cfg(test)] fn t() -> [u8; 1 << 3] { }\nfn a(x: Vec<[u8; 4 >> 1]>) -> Foo<{ N }> { }\nfn b() {}\n"
+        self.assertEqual([item["qualname"] for item in r.read_file("src/lib.rs", source)["items"]], ["a", "b"])
+
     def test_items_uses_and_calls(self):
         source = ("use crate::db::{save_user, models::User as U, self};\nuse reqwest::Client;\n"
                   "impl<T> Store for Cache<T> where T: Clone { fn put(&self) { save_user(); Self::evict(); } }\n"
@@ -52,6 +56,37 @@ class TokenizerTests(unittest.TestCase):
         self.assertEqual(items("#[cfg(all(test, not(feature = \"slow\")))]\npub(in crate::a) mod helpers { fn f() {} }\n"), [])
         self.assertEqual(items("#[tokio::test]\nasync fn it_sends() {}\n#[tokio::test(flavor = \"multi_thread\")]\n"
                                "async fn it_waits() {}\n#[test]\n#[ignore]\nfn slow() {}\nfn real() {}\n"), ["real"])
+
+    def test_a_cfg_hides_only_what_no_other_build_compiles(self):
+        def items(source):
+            return [item["qualname"] for item in r.read_file("src/lib.rs", source)["items"]]
+
+        for predicate, kept in (("test", False), ("all(test, unix)", False), ("not(not(test))", False),
+                                ("any(test, all(test, unix))", False), ("not(test)", True), ("not(any(test, debug))", True),
+                                ('any(test, feature = "testing")', True), ("all(unix, not(test))", True),
+                                ('all(not(test), feature = "test")', True), ("not(unix)", True)):
+            self.assertEqual(items(f"#[cfg({predicate})]\nfn send_email() {{}}\nfn real() {{}}\n"),
+                             ["send_email", "real"] if kept else ["real"], predicate)
+        self.assertEqual(items("#[cfg_attr(test, derive(Debug))]\nstruct User;\n#[test = 1]\nfn odd() {}\n"), ["User", "odd"])
+        self.assertEqual(items("#[rstest]\nfn case(#[case] x: u8) {}\nfn real() {}\n"), ["real"])
+        self.assertEqual(items("#[cfg(test)]\nmacro_rules! m { () => {} }\nfn real() {}\n"), ["real"])
+        for source in ("#", "#[", "#![", "#![cfg(", "#[cfg(not(", "#[cfg()]", "#[cfg]", "#[a::", "impl", "fn", "#[test] impl"):
+            self.assertEqual(items(source), [], source)
+
+    def test_an_inner_test_attribute_covers_its_whole_file_or_block(self):
+        source = "#![cfg(test)]\nuse crate::db;\nfn first() {}\nfn second() {}\n"
+        result = r.read_file("src/helpers.rs", source)
+        self.assertEqual((result["items"], result["uses"]), ([], []))
+        result = r.read_file("src/lib.rs", "mod helpers { #![cfg(test)] fn a() {} mod deep { fn b() {} } }\nfn real() {}\n")
+        self.assertEqual([item["qualname"] for item in result["items"]], ["real"])
+        result = r.read_file("src/lib.rs", "#![cfg(not(test))]\n#![allow(dead_code)]\nfn real() {}\n")
+        self.assertEqual([item["qualname"] for item in result["items"]], ["real"])
+
+    def test_an_array_length_does_not_end_an_item_header(self):
+        result = r.read_file("src/lib.rs", "#[test]\nfn t(x: [u8; 4]) { fn inner() {} }\n"
+                             "#[cfg(test)]\nimpl T for [u8; 4] { fn fake(&self) {} }\n"
+                             "impl From<[u8; 4]> for Address { fn parse(&self) {} }\n")
+        self.assertEqual([item["qualname"] for item in result["items"]], ["Address.parse"])
 
     def test_an_escaped_quote_char_does_not_swallow_the_code_after_it(self):
         source = "fn quote(c: char) -> bool { ['\\'','\"'].contains(&c) }\nfn send_email() {}\nfn label() -> &'static str { \"x\" }\n"
@@ -87,6 +122,16 @@ class RustGraphTests(unittest.TestCase):
             ("extracted", "src/coach.rs::plan_meals", "src/llm.rs::ask_model")})
         self.assertFalse([node for node in graph.nodes if node.path.startswith("tests/") and node.kind != "file"])
         self.assertFalse([node for node in graph.nodes if "plans" == node.name])  # the #[cfg(test)] module's test
+
+    def test_a_module_declared_for_tests_only_is_left_out_with_its_files(self):
+        (self.root / "src/fixtures").mkdir()
+        (self.root / "src/fixtures.rs").write_text("pub mod people;\npub fn sample() {}\n")
+        (self.root / "src/fixtures/people.rs").write_text("pub fn fake_email() {}\n")
+        library = self.root / "src/lib.rs"
+        library.write_text(library.read_text() + "\n#[cfg(test)]\nmod fixtures;\n")
+        graph = g.build_graph(self.root)
+        self.assertEqual({(node.path, node.kind) for node in graph.nodes if "fixtures" in node.path},
+                         {("src/fixtures.rs", "file"), ("src/fixtures/people.rs", "file")})
 
     def test_data_and_external_crates_make_the_flows(self):
         graph = g.build_graph(self.root)

@@ -113,7 +113,7 @@ def format_status(report: dict) -> str:
         lines.append('Not turned on: set EUCG_SEMANTIC=on, or "semantic": true in ~/.config/eu-compliance-guard/config.json.')
     if not report["installed"]:
         lines.append("The `semantic` extra is not installed: run the CLI with `uv run --extra semantic …`, "
-                     "or `pip install 'eu-compliance-guard[semantic]'`.")
+                     "or `uv tool install --force 'eu-compliance-guard[semantic] @ git+https://github.com/yo1am1/eu-compliance-guard'`.")
     elif report["model"] != "ready":
         lines.append(f"Model {report['name']}: {report['model']}. `semantic setup` downloads it once from huggingface.co "
                      "(about 67 MB) and checks its digests.")

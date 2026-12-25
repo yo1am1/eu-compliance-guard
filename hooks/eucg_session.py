@@ -17,6 +17,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ("lite", "full", "strict", "off")
+# The terminal states, as in models.TERMINAL_RUN_STATES (checked by tests/test_plugin.py).
+RUN_STATES = ("completed", "partial", "cancelled", "interrupted")
 MAX_BUNDLE_BYTES = 16 * 1024 * 1024
 MAX_DECLARATION_BYTES = 4 * 1024 * 1024
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}$")
@@ -29,7 +31,7 @@ def _mode() -> str:
         config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "eu-compliance-guard/config.json"
         try:
             mode = str(json.loads(config.read_text(encoding="utf-8")).get("defaultMode", "")).lower()
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, RecursionError):
             mode = ""
     return mode if mode in MODES else "full"
 
@@ -57,11 +59,14 @@ def setup_notice() -> str | None:
 
 def project_id(project: Path) -> str | None:
     """The declared project_id, the key `state-dir` and the band also use; None when undeclared."""
+    declarations = project / ".eu-compliance-guard/declarations.json"
+    if not declarations.is_file():  # A project may name a pipe or a device here; opening one can block.
+        return None
     try:
-        with open(project / ".eu-compliance-guard/declarations.json", "rb") as handle:
+        with open(declarations, "rb") as handle:
             raw = handle.read(MAX_DECLARATION_BYTES + 1)
         value = json.loads(raw).get("project_id") if len(raw) <= MAX_DECLARATION_BYTES else None
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, RecursionError):  # json raises RecursionError on deep nesting.
         return None
     return value if isinstance(value, str) and PROJECT_ID.fullmatch(value) else None
 
@@ -104,9 +109,10 @@ def latest_run(identity: str | None) -> str:
         confirmed = sum(1 for item in attempts if item.get("state") == "retrieved"
                         and isinstance(item.get("retrieval"), dict) and item["retrieval"].get("admission") == "accepted")
         gaps = len(bundle.get("gaps", []))
-        run_id, ended, state = (_safe(run.get(key)) for key in ("id", "ended_at", "state"))
+        run_id, ended = _safe(run.get("id")), _safe(run.get("ended_at"))
+        state = run.get("state") if run.get("state") in RUN_STATES else "unrecorded"
         assessed = _safe(scope.get("assessment_date"))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return "Latest run directory could not be summarized; use /eucg-status."
     label = "FICTIONAL / SYNTHETIC run. " if bundle.get("synthetic") is True else ""
     summary = (f"{label}Latest run {run_id} ended {ended}: state {state}, "

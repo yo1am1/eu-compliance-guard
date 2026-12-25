@@ -23,10 +23,14 @@ body:
     id: expected
     attributes:
       label: Expected and actual behaviour
+      description: Include the exact diagnostic, such as `invalid-input`, and the exit code.
     validations:
       required: true
   - type: input
     id: environment
     attributes:
       label: Environment
-      description: Operating system, Python version, Claude Code version.
+      description: Operating system, Python version and, for the plugin, Claude Code version.
+      placeholder: macOS 15, Python 3.13, Claude Code 2.1.300
+    validations:
+      required: true

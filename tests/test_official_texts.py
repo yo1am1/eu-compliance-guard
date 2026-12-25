@@ -117,6 +117,97 @@ class OfficialTextTests(unittest.TestCase):
                          [("Article 6", citations.UNRECOGNISED, False)])
         self.assertFalse(report["ok"])
 
+    def cited(self, text: str) -> list[tuple]:
+        from types import SimpleNamespace as Target
+        names = citations.act_names([Target(id="gdpr", intended_identifier="32016R0679", intended_url=None),
+                                     Target(id="ai-act", intended_identifier="32024R1689", intended_url=None)])
+        self.report = citations.check(text, self.acts, names)
+        return [(item["article"], item["act"], item["ok"]) for item in self.report["citations"]]
+
+    def test_every_article_of_a_range_or_list_is_checked(self):
+        for text in ("Articles 15–200 GDPR", "Articles 15—200 GDPR", "Articles 15 — 200 GDPR", "Article 15‑200 GDPR",
+                     "Articles 15/200 GDPR", "Arts 15 and 200 GDPR", "Articles 15 (1) and 200 GDPR"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cited(text), [("Article 15", "gdpr", True), ("Article 200", "gdpr", False)])
+        self.assertIn(("Article 200", "gdpr", False), self.cited("Articles 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 200 GDPR"))
+        self.assertEqual([key for _, key in citations._citations("s 170, ss 5 and 6, reg 4 and Article 5—which applies")],
+                         ["Section 170", "Section 5", "Section 6", "Regulation 4", "Article 5"])
+
+    def test_an_act_named_before_its_citation_is_the_act_checked(self):
+        for text in ("GDPR Article 105 applies", "The GDPR, in Article 105, applies", "The GDPR's Article 105",
+                     "the GDPR (Article 105)", "**GDPR**: Article 105", "Regulation (EU) 2016/679, Article 105"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cited(text), [("Article 105", "gdpr", False)])
+        self.assertEqual(self.cited("GDPR Article 105 and AI Act Article 99."),
+                         [("Article 105", "gdpr", False), ("Article 99", "ai-act", True)])
+        self.assertEqual(self.cited("GDPR Article 99, AI Act Article 105"),
+                         [("Article 99", "gdpr", True), ("Article 105", "ai-act", True)])
+        # The act after the citation wins when the wording ties it: "of the AI Act", or right next to it.
+        self.assertEqual(self.cited("Under the GDPR, Article 105 of the AI Act and Article 5(1), point (a), of the GDPR"),
+                         [("Article 105", "ai-act", True), ("Article 5", "gdpr", True)])
+        self.assertEqual(self.cited("(Article 17 GDPR) Article 99 of this text and the AI Act"),
+                         [("Article 17", "gdpr", True), ("Article 99", "ai-act", True)])
+        # A name in another sentence is not the citation's act.
+        self.assertEqual(self.cited("It cites the AI Act. Article 17 applies. The AI Act is another act."),
+                         [("Article 17", None, True)])
+
+    def test_an_unknown_act_is_never_checked_against_a_known_one(self):
+        for text in ("Directive (EU) 2019/770, Article 4", "The Product Liability Directive (Article 4)",
+                     "Article 4 of the Product Liability Directive, unlike the GDPR,", "Article 4 of the same Regulation"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cited(text), [("Article 4", citations.UNRECOGNISED, False)])
+        self.assertEqual(self.cited("Theft Act 1968, section 1"), [("Section 1", citations.UNRECOGNISED, False)])
+        self.assertEqual(self.cited("Under this Regulation, Article 4 applies"), [("Article 4", None, True)])
+
+    def test_a_quotation_is_attributed_by_the_citation_of_its_sentence(self):
+        erasure = '"the right to obtain from the controller the erasure"'
+        cases = (  # text, attributed to, ok
+            (f"{erasure} (Article 17 GDPR)", "gdpr Article 17", True),
+            (f"{erasure} (Article 6 GDPR)", "gdpr Article 6", False),
+            (f"{erasure} (see GDPR Article 6)", "gdpr Article 6", False),
+            (f"{erasure} (Articles 6 and 17 GDPR)", "gdpr Article 6 or gdpr Article 17", True),
+            (f"Article 6 is the basis. {erasure} (Article 17 GDPR).", "gdpr Article 17", True),
+            (f"Article 17 is erasure. {erasure} (Article 6 GDPR).", "gdpr Article 6", False),
+            (f"Article 6 says {erasure} (Article 17 GDPR)", "Article 6", False),  # it must be in both
+            (f"{erasure} is what Article 6 says.", "Article 6", False),
+            (f"As Article 17 says {erasure}, Article 6 differs.", "Article 17", True),
+            (f"Article 17 is about erasure. It gives {erasure}.", "Article 17", True),
+            (f'{erasure}, and Article 5 says "Personal data shall be"', None, True),  # Article 5 introduces the next one
+            ('"processing referred to in Article 6(1)" (Article 200 GDPR)', "gdpr Article 200", False),  # not Article 6
+            (f"- Article 6 is the basis\n- {erasure} (Article 17)", "Article 17", True),
+        )
+        for text, attributed, ok in cases:
+            with self.subTest(text=text):
+                self.cited(text)
+                self.assertEqual((self.report["quotations"][0]["attributed_to"], self.report["quotations"][0]["ok"]),
+                                 (attributed, ok))
+        self.cited(f'"Personal data shall be" (Article 5) and {erasure} (Article 17).')
+        self.assertTrue(self.report["ok"], self.report["quotations"])
+
+    def test_a_quotation_from_the_end_of_a_long_article_is_found(self):
+        text = "Article 1\nFictional duties\n" + "a fictional duty applies; " * 2000 + "the last fictional duty applies."
+        catalogue = {"act": articles.parse(text.encode(), "text/plain")}
+        self.assertTrue(citations.check('Article 1: "the last fictional duty applies".', catalogue)["ok"])
+
+    def test_text_over_the_limit_is_reported_as_not_checked(self):
+        from unittest import mock
+        text = "Article 17 GDPR applies. Article 200 GDPR too."
+        with mock.patch.object(citations, "MAX_TEXT", 30):
+            report = citations.check(text, self.acts)
+            self.assertEqual([item["ok"] for item in report["citations"]], [True])
+            self.assertFalse(report["ok"])
+            out = citations.format_check(report)
+        self.assertIn("NOT CHECKED: the text after its first 30 characters", out)
+        self.assertIn("Not all citations", out)
+
+    def test_many_different_citations_stay_linear(self):
+        import time
+        started = time.perf_counter()
+        for text in (" ".join(f"Article {n}" for n in range(70000)), "Articles " + ", ".join(map(str, range(70000))),
+                     "Article 1 " + '"x y z w" ' * 20000, '"x y z w" (' * 20000 + "Article 1"):
+            citations.check(text, {"a": {"Article 1": {"title": "t", "text": "x y z w"}}}, {"a": [["gdpr"]]})
+        self.assertLess(time.perf_counter() - started, 20)
+
     def test_search_finds_the_erasure_article(self):
         found = articles.suggest("users can delete their account and all personal data", self.acts, top=3)
         self.assertIn(("gdpr", "Article 17"), [(item["source"], item["article"]) for item in found])
@@ -146,7 +237,7 @@ class TimelineTests(unittest.TestCase):
                               ("2024-10-17", "nis2", "transposition", "reached"), ("2018-05-25", "gdpr", "applies", "reached")},
                              final)
         for entry in entries:  # every quotation is the act's own text
-            self.assertIn(entry["quote"].rstrip("…"), " ".join(self.acts[entry["act"]][entry["article"]]["text"].split()))
+            self.assertIn(entry["quote"].strip("…"), " ".join(self.acts[entry["act"]][entry["article"]]["text"].split()))
         self.assertEqual(entries, sorted(entries, key=lambda e: (e["date"], e["act"], e["article"], e["quote"])))
         self.assertEqual(timeline.timeline(self.acts, "2026-11-06"), entries)  # deterministic
         self.assertIsNone(timeline.timeline(self.acts)[0]["status"])
@@ -162,6 +253,22 @@ class TimelineTests(unittest.TestCase):
         # A non-ASCII digit is not a day and never crashes the timeline.
         self.assertEqual(timeline._dates("shall apply from ² August 2026 or 2 August ²⁰²⁶"), [])
         self.assertEqual(timeline._kind("Member States shall bring into force the provisions"), "transposition")
+
+    def test_the_quotation_of_a_long_clause_shows_its_date(self):
+        from eu_compliance_guard import timeline
+        clause = "It shall apply to " + "fictional operators, " * 30 + "from 2 August 2026 " + "and so on, " * 60 + "from 3 August 2027."
+        entries = timeline.timeline({"act": {"Article 1": {"title": "", "text": clause}}})
+        self.assertEqual([entry["date"] for entry in entries], ["2026-08-02", "2027-08-03"])
+        for entry, written in zip(entries, ("2 August 2026", "3 August 2027")):
+            self.assertIn(written, entry["quote"])
+            self.assertLessEqual(len(entry["quote"]), timeline.MAX_QUOTE)
+            self.assertIn(entry["quote"].strip("…"), clause)
+
+    def test_a_date_on_which_something_ceases_to_apply_is_not_an_application_date(self):
+        from eu_compliance_guard import timeline
+        self.assertIsNone(timeline._kind("Article 5 shall cease to apply from 3 August 2026."))
+        self.assertIsNone(timeline._kind("Article 5 does not apply from 3 August 2026."))
+        self.assertEqual(timeline._kind("Article 5 shall cease to apply, and Article 6 shall apply from 3 August 2026."), "applies")
 
     def test_eprivacy_dates_are_its_own(self):
         from eu_compliance_guard import timeline

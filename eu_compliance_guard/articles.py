@@ -15,9 +15,10 @@ import math
 
 from .grounding import tokens
 
+# A text over any of these limits has no articles at all, so it is reported as not read or not compared.
+# It is never cut: a cut text would hide a change or a quotation beyond the cut.
 MAX_ARTICLES = 2000
-MAX_ARTICLE_CHARS = 20000
-MAX_PARAGRAPHS = 50000
+MAX_PARAGRAPHS = 200000
 MAX_PAGE_CHARS = 8 * 1024 * 1024
 BREAKS = frozenset({"p", "div", "td", "li", "tr", "br", "h1", "h2", "h3", "h4", "table"})
 # Code, styling, fallback content and site navigation of a saved page are never legal text.
@@ -62,7 +63,9 @@ class _Paragraphs(HTMLParser):
 
     def _flush(self):
         text = _tidy("".join(self.buffer))
-        if text and len(self.paragraphs) < MAX_PARAGRAPHS:
+        if text:
+            if len(self.paragraphs) >= MAX_PARAGRAPHS:
+                raise ValueError("too many paragraphs")
             self.paragraphs.append((self.classes, text))
         self.classes, self.buffer = (), []
 
@@ -81,9 +84,11 @@ class _Paragraphs(HTMLParser):
             self._flush()
 
     def handle_data(self, data):
-        if not self.skipped and self.size < MAX_PAGE_CHARS:
-            self.buffer.append(data)
+        if not self.skipped:
             self.size += len(data)
+            if self.size > MAX_PAGE_CHARS:
+                raise ValueError("page too large")
+            self.buffer.append(data)
 
 
 def _is_number(classes) -> bool:
@@ -175,6 +180,8 @@ def _segment(paragraphs) -> dict[str, dict]:
     found: dict[str, dict] = {}
     current = previous = repeat = None  # repeat: the key a later occurrence of a number may take over
     expect_title = wrote = ended = final = False
+    size = 0  # characters of the current occurrence
+    sizes: dict[str, int] = {}  # and of the kept one, per key
     for classes, text in paragraphs:
         if "footnote" in classes:
             continue  # a consolidated page lists its footnotes right after the last article
@@ -193,9 +200,12 @@ def _segment(paragraphs) -> dict[str, dict]:
                 ended = key in found or not _follows(number, previous)
                 final = ended
             repeat = key if key in found else None
-            if not final and (repeat or len(found) < MAX_ARTICLES):
-                current = {"title": "", "text": ""}
-                found.setdefault(key, current)
+            if not final:
+                if not repeat and len(found) >= MAX_ARTICLES:
+                    raise ValueError("too many articles")
+                current, size = {"title": "", "text": []}, 0
+                if not repeat:
+                    found[key], sizes[key] = current, 0
                 previous = number
             expect_title = True
             continue
@@ -203,13 +213,15 @@ def _segment(paragraphs) -> dict[str, dict]:
             continue
         if expect_title and (_is_title(classes) if marked else len(text) <= 200 and not text[0].isdigit()):
             current["title"] = text
-        elif len(current["text"]) < MAX_ARTICLE_CHARS:
-            current["text"] += " " + text
+        else:
+            current["text"].append(text)
+            size += len(text) + 1
             wrote = True
-            if repeat is not None and len(current["text"]) > len(found[repeat]["text"]):
-                found[repeat] = current  # keep only the best occurrence, so repeats cost no memory
+            kept = repeat or f"Article {previous}"
+            if found[kept] is current or size > sizes[kept]:
+                found[kept], sizes[kept] = current, size  # only the best occurrence, so repeats cost no memory
         expect_title = False
-    return found
+    return {key: {"title": item["title"], "text": " ".join(item["text"])} for key, item in found.items()}
 
 
 # legislation.gov.uk XHTML (2.2): a provision starts at an element whose id names it
@@ -267,7 +279,9 @@ class _LegislationUk(HTMLParser):
         if _ends_provisions(identity):
             self.current = None  # a schedule, part or annex begins: no provision continues into it
         key = _uk_provision(identity) if identity else None
-        if key and key not in self.found and len(self.found) < MAX_ARTICLES:
+        if key and key not in self.found:
+            if len(self.found) >= MAX_ARTICLES:
+                raise ValueError("too many provisions")
             self.current = key
             self.found[key] = {"title": " ".join(" ".join(self.pending_title).split()), "text": []}
             self.pending_title = []
@@ -331,7 +345,8 @@ def _tidy(text: str) -> str:
 
 
 def parse(content: bytes, media_type: str) -> dict[str, dict]:
-    """Map "Article N" to {"title", "text"}; empty when the format is not supported."""
+    """Map "Article N" to {"title", "text"}, the full text; empty when the format is not supported
+    or the text is over a limit above."""
     try:
         text = content.decode("utf-8-sig")  # a leading byte order mark is not part of the first line
     except UnicodeDecodeError:
@@ -344,7 +359,7 @@ def parse(content: bytes, media_type: str) -> dict[str, dict]:
             uk.close()
         except (AssertionError, ValueError):
             return {}
-        return {key: {"title": item["title"], "text": _tidy("".join(item["text"]))[:MAX_ARTICLE_CHARS]}
+        return {key: {"title": item["title"], "text": _tidy("".join(item["text"]))}
                 for key, item in uk.found.items() if "".join(item["text"]).strip()}
     if media_type in ("text/html", "application/xhtml+xml"):
         parser = _Paragraphs()
@@ -358,11 +373,15 @@ def parse(content: bytes, media_type: str) -> dict[str, dict]:
     elif media_type == "text/plain":
         # Each non-blank line is a paragraph of an unmarked page, so both follow the same rules.
         lines = (line for line in map(_tidy, text.splitlines()) if line)
-        paragraphs = [((), line) for line in itertools.islice(lines, MAX_PARAGRAPHS)]
+        paragraphs = [((), line) for line in itertools.islice(lines, MAX_PARAGRAPHS + 1)]
+        if len(paragraphs) > MAX_PARAGRAPHS:
+            return {}
     else:
         return {}
-    return {key: {"title": item["title"], "text": _tidy(item["text"])[:MAX_ARTICLE_CHARS]}
-            for key, item in _segment(paragraphs).items()}
+    try:
+        return _segment(paragraphs)
+    except ValueError:
+        return {}
 
 
 # Provision words and their canonical names: EU articles, UK sections (Acts) and regulations

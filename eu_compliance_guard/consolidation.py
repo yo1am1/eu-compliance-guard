@@ -48,11 +48,19 @@ def requests(declared: m.RevalidationInput) -> list[tuple[m.SourceTarget, dict, 
 
 
 def latest(content: bytes, base: str) -> tuple[str, str] | None:
-    """The newest consolidation of this act alone: (CELEX, date). Other acts' rows are ignored."""
+    """The newest consolidation of this act alone: (CELEX, date). Other acts' rows are ignored.
+
+    ValueError when the content is not the query's CSV answer: that is no sign that none exists."""
     prefix = "0" + base[1:] + "-"
     rows = []
-    for row in csv.reader(io.StringIO(content.decode("utf-8", "replace"))):
-        if len(row) >= 1 and row[0].startswith(prefix):
+    try:
+        table = list(csv.reader(io.StringIO(content.decode("utf-8"), newline="")))
+    except csv.Error:
+        raise ValueError("unreadable CSV answer") from None
+    if not table or table[0] != ["celex", "date"]:
+        raise ValueError("not the query's answer")
+    for row in table[1:]:
+        if row and row[0].startswith(prefix):
             version = celex_version(row[0])
             if version and version["consolidated"]:
                 rows.append((version["date"], version["celex"]))
@@ -69,7 +77,11 @@ def notes(found: list[tuple[m.SourceTarget, dict, TargetRequest]], results: list
             code = result.failure if result is not None and result.failure else "no-answer"
             gaps.append(f"Source target {target.id}: whether a newer consolidation exists could not be checked ({code}).")
             continue
-        newest = latest(result.content, base_celex(version))
+        try:
+            newest = latest(result.content, base_celex(version))
+        except ValueError:
+            gaps.append(f"Source target {target.id}: whether a newer consolidation exists could not be checked (unreadable-answer).")
+            continue
         if newest is None:
             continue
         celex, date = newest

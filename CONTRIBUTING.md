@@ -20,13 +20,17 @@ Prerequisites: Python 3.12+, [uv](https://docs.astral.sh/uv/) and make.
 uv sync --locked
 make check           # unit tests and JSON Schema drift
 make e2e             # every command on a fresh fictional project, as a user would run it (offline)
+make package         # build the archives and run the same end-to-end test on the built wheel
 make readme-images   # rebuild every README image from real output (needs Chromium; see below)
 make plugin-check    # claude plugin validate . and the band tests (needs Claude Code)
 ```
 
 The tests use synthetic data, fake transports and fake processes. They do not audit the
 machine, contact official sources or a model provider, or change OS policy. Real
-retrieval runs only with `make verify-hosts`, which asks for consent.
+retrieval runs only with `make verify-hosts`, which asks for consent. Run the tests through
+`make`: it resolves `$TMPDIR`, which is a symbolic link on macOS and which the tool would refuse.
+`make e2e` also runs the README's command-line quick start, so keep that section's code blocks
+runnable.
 
 ## Where things live
 
@@ -79,6 +83,7 @@ manual capture with `scripts/readme_images.py --round FILE`.
 - **Official hosts only** for law text, listed in [docs/official-hosts.md](docs/official-hosts.md).
 - **Supply chain.** Dependencies are pinned and adopted only 14 days after release
   (`[tool.uv] exclude-newer`, Dependabot cooldown); GitHub Actions are pinned to commit SHAs.
+  When a runtime package changes in `uv.lock`, update its row in `THIRD_PARTY_NOTICES.md` too.
 - `specs/**` are preserved byte for byte.
 
 ## Pull requests
@@ -86,13 +91,16 @@ manual capture with `scripts/readme_images.py --round FILE`.
 - One change per pull request, with a [Conventional Commit](https://www.conventionalcommits.org/)
   subject such as `fix: …`, `feat: …` or `docs: …`.
 - Add or update tests with the change, and run `make check` and `make e2e` before pushing.
-- Describe what changed and how you verified it. CI runs `make check`, `make e2e`, the semantic check and the PR screen.
+- Describe what changed and how you verified it. CI runs `make check` and `make e2e`
+  on Linux (oldest and newest supported Python) and macOS, then `make package`, the semantic check
+  and the PR screen.
 
 ## Releases
 
 1. Raise the version in `pyproject.toml`, `eu_compliance_guard/__init__.py`,
-   `.claude-plugin/plugin.json` and the README version line together (a test keeps them
-   equal), move the `CHANGELOG.md` entries under the new version and run `uv lock`.
+   `.claude-plugin/plugin.json`, `CITATION.cff` (with its release date) and the README version
+   line together (tests keep them equal), move the `CHANGELOG.md` entries under the new version
+   and run `uv lock`.
 2. After that pull request is merged, a second one points `.github/workflows/release-tag.yml`
    at the merge commit; its workflow creates the tag and the GitHub release.
 
