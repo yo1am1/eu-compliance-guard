@@ -185,11 +185,6 @@ class ContentAdmission:
     reason: str
 
 
-def _after_run(value: str | None, timestamp: str) -> bool:
-    """An attestation dated after the run that reads it cannot be an accountable review."""
-    return bool(value) and datetime.fromisoformat(value) > datetime.fromisoformat(timestamp)
-
-
 def pin_problems(pins, sources: dict, source_gaps: dict, duty: bool = False) -> list[str]:
     """Codes (keys of PIN_GAPS) for provision pins that cannot carry reviewed text, in pin order.
 
@@ -699,7 +694,7 @@ class _Assembly:
             review = source_reviews.get((source.id, declared.scope.assessment_date))
             if not review or review.state != "reviewed_for_assessment" or not review.reviewer or not review.reviewer.strip() or not review.last_successful_verification:
                 problems.append("accountable source review missing for assessment date")
-            if review and _after_run(review.last_successful_verification, timestamp):
+            if review and m.dated_after(review.last_successful_verification, timestamp):
                 problems.append("source review dated after this run")
             if review:
                 problems.extend("source review gap: " + gap for gap in review.gaps)
@@ -767,7 +762,7 @@ class _Assembly:
                 problems.append("declared applicability remains unresolved")
             if not m.accountable(original):
                 problems.append("accountable applicability reasoning missing")
-            if _after_run(original.reviewed_at, timestamp):
+            if m.dated_after(original.reviewed_at, timestamp):
                 problems.append("applicability review dated after this run")
             if original.assessment_date != declared.scope.assessment_date:
                 problems.append("applicability assessment date mismatch")
@@ -828,7 +823,7 @@ class _Assembly:
                 missing.append(NOT_ASSESSED if not_applicable else "Accountable evidence review missing.")
                 manual_states.append("pending")
             else:
-                accountable = m.accountable(review) and not _after_run(review.reviewed_at, timestamp)
+                accountable = m.accountable(review) and not m.dated_after(review.reviewed_at, timestamp)
                 if review.state == "insufficient" and accountable:
                     outcome = "observed_failure"
                     manual_states.append("unsupported")
@@ -916,7 +911,7 @@ class _Assembly:
                     problems.append("Family applicability remains unresolved.")
                 if not m.accountable(original) or original.assessment_date != declared.scope.assessment_date:
                     problems.append("Accountable family reasoning/date missing.")
-                if _after_run(original.reviewed_at, timestamp):
+                if m.dated_after(original.reviewed_at, timestamp):
                     problems.append("Family screening dated after this run.")
                 problems.extend(fact_problems(original.fact_refs))
                 if not original.source_refs or any(source_gaps[pin.id] for pin in original.source_refs):

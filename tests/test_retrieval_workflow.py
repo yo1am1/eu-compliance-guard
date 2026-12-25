@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from pydantic import ValidationError
+
 from eu_compliance_guard import models as m, revalidation as r, sources as s
 from eu_compliance_guard.report import render_report
 from test_sources import FakeResponse, FakeTransport
@@ -158,6 +160,21 @@ class RetrievalWorkflowTests(unittest.TestCase):
         self.assertNotEqual(again.retrieved_sources[0].id, candidate.id)
         self.assertEqual(again.source_attempts[0].retrieval.comparison, "same_bytes")
         self.assertEqual(again, self.assemble([result()]))
+
+    def test_a_real_source_supports_a_decision_only_with_its_confirming_retrieval(self):
+        payload = real_target_payload()
+        pin = {"source_target_id": "target-real", "source_id": "source-real", "revision": 0, "locator": "Article 1"}
+        payload["obligations"][0]["source_provisions"] = payload["applicability_decisions"][0]["provisions"] = [pin]
+        payload["source_reviews"].append({**payload["source_reviews"][0], "source_id": "source-real", "synthetic": False})
+        self.input.write_text(json.dumps(payload))
+        self.assertEqual(self.assemble(None).effective_applicability_decisions[0].applicability, "unresolved")
+        confirmed = self.assemble([synthetic_refusal(), result()])
+        self.assertEqual(confirmed.effective_applicability_decisions[0].applicability, "applicable")
+        self.assertEqual(confirmed.requirement_assessments[0].state, "supported")
+        forged = confirmed.model_dump(mode="json")
+        forged.update(source_attempts=[], retrieved_sources=[])
+        with self.assertRaises(ValidationError):
+            m.RevalidationBundle.model_validate(forged)
 
     def test_changed_bytes_withdraw_declared_source_and_create_candidate(self):
         bundle = self.assemble([result(content=CHANGED)])

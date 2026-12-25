@@ -956,6 +956,11 @@ def accountable(record) -> bool:
     return bool(record.reviewer and record.reviewer.strip() and record.reviewed_at and record.rationale.strip())
 
 
+def dated_after(value: str | None, timestamp: str) -> bool:
+    """An attestation dated after the run that reads it cannot be an accountable review."""
+    return bool(value) and datetime.fromisoformat(value) > datetime.fromisoformat(timestamp)
+
+
 def open_fact(fact: Fact) -> bool:
     return fact.basis in ("assumed", "unknown") or bool(fact.conflicts)
 
@@ -1121,7 +1126,14 @@ class _BundleCheck:
             raise ValueError("every retrieved candidate needs exactly one attempt")
         # Retrieved bytes per target; a declared source is withdrawn when the host served other bytes than its own.
         fetched_digests = {item.source_target_id: item.retrieval.digest for item in attempts.values() if item.retrieved_source}
-        self.attempts, self.retrieved, self.fetched_digests = attempts, retrieved, fetched_digests
+        # Bytes an official host served in this run as admitted text in the target's language.
+        self.confirmed_digests = {item.source_target_id: item.retrieval.digest for item in attempts.values()
+                                  if item.state == "retrieved" and item.retrieval.admission == "accepted"}
+        self.fetched_digests = fetched_digests
+
+    def accountable(self, record) -> bool:
+        """Accountable, and not dated after the run that relied on it."""
+        return accountable(record) and not dated_after(record.reviewed_at, self.bundle.run.ended_at)
 
     def admitted_source(self, source_id: str) -> bool:
         declared, observed_files, selected_sources, targets, source_reviews, fetched_digests = self.declared, self.observed_files, self.selected_sources, self.targets, self.source_reviews, self.fetched_digests
@@ -1141,9 +1153,12 @@ class _BundleCheck:
                     and selected.file and observed_files.get(selected.file.path) == source.content_digest
                     and selected.media_type.lower() in ("text/plain", "text/html", "application/xhtml+xml")
                     and (selected.charset is None or selected.charset.lower() == "utf-8")
-                    and same_identity(source, target)
+                    and same_identity(source, target) and target.family in LEGAL_FAMILIES
+                    # Offline or unconfirmed, a real source's freshness is an open gap.
+                    and (source.synthetic or self.confirmed_digests.get(selected.target_id) == source.content_digest)
                     and review and review.state == "reviewed_for_assessment"
                     and review.reviewer and review.reviewer.strip() and review.last_successful_verification
+                    and not dated_after(review.last_successful_verification, self.bundle.run.ended_at)
                     and not review.gaps and all(review.review_notes.get(topic, "").strip()
                                                for topic in get_args(SourceReviewTopic))):
                 return False
@@ -1199,7 +1214,7 @@ class _BundleCheck:
             original = next((item for item in declared.applicability_decisions if item.id == decision.id), None)
             if decision.applicability != "unresolved" and (
                     original is None or decision.model_dump(exclude={"synthetic"}) != original.model_dump(exclude={"synthetic"})
-                    or not accountable(decision) or decision.gaps
+                    or not self.accountable(decision) or decision.gaps or obligation.family not in LEGAL_FAMILIES
                     or decision.assessment_date != declared.scope.assessment_date
                     or not decision.fact_refs or self.open_fact_pins(decision.fact_refs)
                     or not decision.jurisdictions or any(j not in declared.scope.jurisdictions for j in decision.jurisdictions)
@@ -1210,12 +1225,15 @@ class _BundleCheck:
                     or not decision.exception_answers or not all(answer.strip() for answer in decision.exception_answers)
                     or not all(admitted_evidence(identity) for identity in decision.evidence_ids)
                     or not all(admitted_source(identity) for identity in obligation.overlay_ids)
-                    or not all(pin in decision.provisions for pin in obligation.source_provisions)):
+                    or not obligation.source_provisions
+                    or not all(pin in decision.provisions for pin in obligation.source_provisions)
+                    or (obligation.classification == "duty" and any(
+                        source_by_id[pin.source_id].type not in BINDING_SOURCE_TYPES for pin in obligation.source_provisions))):
                 raise ValueError("resolved effective decision lacks accountable review")
 
     def method_dispositions(self) -> None:
         """Each disposition matches its decision; a passed method has admitted sources and reviewed evidence."""
-        bundle, obligations, reviews, decisions, dispositions, source_by_id, admitted_source, admitted_evidence = self.bundle, self.obligations, self.reviews, self.decisions, self.dispositions, self.source_by_id, self.admitted_source, self.admitted_evidence
+        bundle, obligations, reviews, decisions, dispositions, admitted_evidence = self.bundle, self.obligations, self.reviews, self.decisions, self.dispositions, self.admitted_evidence
         for disposition in dispositions.values():
             if disposition.project_id != bundle.project_id or disposition.run_id != bundle.run.id:
                 raise ValueError("disposition membership mismatch")
@@ -1235,16 +1253,10 @@ class _BundleCheck:
                     if review.obligation.id != disposition.obligation_id or review.method != method.method:
                         raise ValueError("method review membership mismatch")
                 if method.outcome == "passed" and (
-                        decision.applicability != "applicable" or decision.gaps
-                        or not method.review_ids
-                        or not all(admitted_source(identity) for identity in obligations[disposition.obligation_id].overlay_ids)
-                        or not obligations[disposition.obligation_id].source_provisions
-                        or any(pin.source_id is None or not admitted_source(pin.source_id)
-                               or (obligations[disposition.obligation_id].classification == "duty"
-                                   and source_by_id[pin.source_id].type not in BINDING_SOURCE_TYPES)
-                               for pin in obligations[disposition.obligation_id].source_provisions)
+                        # An applicable decision already rests on admitted, binding sources (effective_decisions).
+                        decision.applicability != "applicable" or not method.review_ids
                         or any(
-                            reviews[identity].state != "reviewed" or not accountable(reviews[identity])
+                            reviews[identity].state != "reviewed" or not self.accountable(reviews[identity])
                             or not reviews[identity].period.strip()
                             or not reviews[identity].owner.strip() or reviews[identity].missing_evidence
                             or reviews[identity].contrary_evidence or not reviews[identity].evidence_ids
@@ -1252,7 +1264,7 @@ class _BundleCheck:
                             for identity in method.review_ids)):
                     raise ValueError("passed documentary method lacks admitted sources, applicability or evidence")
                 if method.outcome == "observed_failure" and not any(
-                        reviews[identity].state == "insufficient" and accountable(reviews[identity])
+                        reviews[identity].state == "insufficient" and self.accountable(reviews[identity])
                         for identity in method.review_ids):
                     raise ValueError("documentary failure lacks an accountable insufficient review")
 
@@ -1310,7 +1322,7 @@ class _BundleCheck:
             original = next((original for original in declared.family_screenings if original.family == item.family), None)
             if item.applicability != "unresolved" and (
                     original is None or item.model_dump(exclude={"synthetic"}) != original.model_dump(exclude={"synthetic"})
-                    or item.assessment_date != declared.scope.assessment_date or not accountable(item)
+                    or item.assessment_date != declared.scope.assessment_date or not self.accountable(item)
                     or item.gaps or not item.fact_refs or not item.source_refs or self.open_fact_pins(item.fact_refs)
                     or not all(admitted_source(pin.id) for pin in item.source_refs)):
                 raise ValueError("resolved screening lacks accountable admitted review")
