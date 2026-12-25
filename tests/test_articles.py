@@ -204,11 +204,32 @@ class ArticleTests(unittest.TestCase):
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
-        self.assertEqual(parsed, {"Article 1": {"title": "Fictional title", "text": " Body."}})
+        self.assertEqual(parsed, {"Article 1": {"title": "Fictional title", "text": "Body."}})
         self.assertLess(peak, 1024 * 1024)  # one kept occurrence, not one per repeat
-        with mock.patch.object(a, "MAX_PARAGRAPHS", 3):
-            self.assertEqual(a.parse(b"Article 1\nT\nBody.\nMore.\nArticle 2\nT\nB.\n", "text/plain"),
-                             {"Article 1": {"title": "T", "text": "Body."}})
+
+    def test_a_long_article_is_kept_whole(self):
+        body = " ".join(f"({n}) fictional duty {n};" for n in range(3000))
+        uk = ('<html><body><!-- legislation.gov.uk --><a class="LegAnchorID" id="section-1"></a><h4><span class='
+              f'"LegP1GroupTitle">T</span></h4><p class="LegP1Text">{body}</p></body></html>')
+        pages = {"text/plain": f"Article 1\nT\n{body}\n", "text/html": f"<p>Article 1</p><p>T</p><p>{body}</p>",
+                 "application/xhtml+xml": uk}
+        for media_type, page in pages.items():
+            with self.subTest(media_type=media_type):
+                (item,) = a.parse(page.encode(), media_type).values()
+                self.assertEqual(item, {"title": "T", "text": body})
+
+    def test_a_text_over_a_limit_has_no_articles_rather_than_a_cut_one(self):
+        text = b"Article 1\nT\nBody.\nMore.\nArticle 2\nT\nB.\n"
+        page = b"<p>Article 1</p><p>T</p><p>Body.</p><p>More.</p><p>Article 2</p><p>T</p><p>B.</p>"
+        uk = (b'<html><!-- legislation.gov.uk LegP1 --><a id="section-1"></a><p>One.</p><a id="section-2"></a><p>Two.</p></html>')
+        for limit, value, inputs in (("MAX_PARAGRAPHS", 6, (text, page)), ("MAX_ARTICLES", 1, (text, page, uk)),
+                                     ("MAX_PAGE_CHARS", 7, (page, uk))):
+            for content in inputs:
+                media_type = "text/plain" if content is text else "text/html"
+                with self.subTest(limit=limit, content=content):
+                    self.assertEqual(len(a.parse(content, media_type)), 2)
+                    with mock.patch.object(a, limit, value):
+                        self.assertEqual(a.parse(content, media_type), {})
 
     def test_locators_normalise_to_article_keys(self):
         self.assertEqual(a.article_key("Article 9(2)(a)"), "Article 9")
