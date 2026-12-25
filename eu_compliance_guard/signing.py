@@ -101,6 +101,10 @@ def ssh_verify(data: bytes, armored: str, allowed_signers: str, principal: str, 
     ssh-keygen that cannot run, is an error: it says nothing about the signature."""
     if os.path.isdir(allowed_signers) or not os.access(allowed_signers, os.R_OK):
         raise SigningError("io-failed")
+    try:
+        check_principal(principal)
+    except SigningError:
+        return False  # no name we ever sign with; one too long would stop ssh-keygen from starting at all
     with tempfile.TemporaryDirectory(prefix="eucg-verify-") as scratch:
         sig = Path(scratch) / "message.sig"
         try:

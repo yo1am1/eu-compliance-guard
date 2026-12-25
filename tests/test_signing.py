@@ -161,9 +161,13 @@ class SigningTests(Project):
         (folder / "\x1b[2Kdecision-x: signed by alice.json").write_text("{}")
         (folder / "deep.json").write_text("[" * 200_000)
         (folder / "surrogate.json").write_text('{"payload":{"decision":{"id":"surrogate"},"x":"\\ud800"},"principal":"p","signature":"s"}')
+        stored = json.loads((folder / "decision-example.json").read_text())
+        stored["principal"], stored["payload"]["decision"]["id"] = "a" * 200_000, "long"  # too long for a command line
+        (folder / "long.json").write_text(json.dumps(stored))
         code, out = cli("verify", "--input", self.input, "--allowed-signers", self.allowed)
         self.assertEqual(code, 1, out)
         self.assertNotIn("\x1b", out)
+        self.assertIn("- long: signature INVALID", out)
         self.assertIn("- '\\x1b[2Kdecision-x: signed by alice': signature INVALID", out)
         self.assertIn("- deep: signature INVALID", out)
         self.assertIn("- surrogate: signature INVALID", out)
@@ -203,6 +207,42 @@ class CitationTests(Project):
         code, out = cli("cite-check", bad, "--input", self.input, "--run", self.run)
         self.assertEqual(code, 1)
         self.assertIn("Article 7: NOT FOUND", out)
+
+
+class ActBeforeCitationTests(unittest.TestCase):
+    ACTS = {"gdpr": {"Article 5": {"title": "", "text": "personal data shall be processed lawfully"},
+                     "Article 6": {"title": "", "text": "processing shall be lawful only if"},
+                     "Article 17": {"title": "", "text": "the right to obtain from the controller the erasure"}},
+            "aia": {"Article 5": {"title": "", "text": "the following AI practices shall be prohibited"},
+                    "Article 105": {"title": "", "text": "fictional amendment"}}}
+    NAMES = {"gdpr": [["gdpr"]], "aia": [["ai", "act"]]}
+
+    def check(self, text):
+        return citations.check(text, self.ACTS, self.NAMES)
+
+    def test_an_act_named_only_for_contrast_is_not_the_citations_act(self):
+        for text in ("Unlike the GDPR, Article 105 applies.", "In addition to the GDPR, Article 105 sets dates.",
+                     'The AI Act is stricter. Unlike the GDPR, Article 5 says "the following AI practices shall be prohibited".'):
+            self.assertTrue(self.check(text)["ok"], text)
+        self.assertFalse(self.check("Under the GDPR, Article 105 applies.")["ok"])
+
+    def test_a_later_citation_does_not_excuse_a_misattributed_quotation(self):
+        for text in ('Article 6 GDPR gives it. It says "the right to obtain from the controller the erasure", unlike Article 17.',
+                     'Article 6 GDPR. The regulation says "the right to obtain from the controller" and nothing in Article 17 changes.'):
+            self.assertFalse(self.check(text)["ok"], text)
+        self.assertTrue(self.check('"The right to obtain from the controller" is what Article 17 GDPR says.')["ok"])
+
+    def test_ordinary_words_are_not_uk_provisions(self):
+        for text in ("It took 10 s 20 times", "size S 38", "reg 4 of the pool"):
+            self.assertEqual(self.check(text)["citations"], [], text)
+        uk = {"dpa": {"Section 170": {"title": "", "text": "unlawful obtaining of personal data"}}}
+        self.assertTrue(citations.check("See s 170.", uk)["ok"])
+        self.assertFalse(citations.check("See s 171.", uk)["ok"])
+
+    def test_the_gdpr_followed_by_its_instrument_word_is_still_the_gdpr(self):
+        for text in ("GDPR Regulation, Article 6 applies.", "GDPR Regulation Article 6"):
+            self.assertEqual([(item["act"], item["ok"]) for item in self.check(text)["citations"]], [("gdpr", True)], text)
+        self.assertEqual(self.check("ePrivacy Regulation, Article 6")["citations"][0]["act"], citations.UNRECOGNISED)
 
 
 class McpTests(Project):
