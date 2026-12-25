@@ -359,16 +359,17 @@ class ScoreCliTests(unittest.TestCase):
     def test_missing_and_corrupt_runs_fail_with_fixed_codes(self):
         empty = self.root / "empty"
         empty.mkdir()
-        self.assertEqual(self.cli(state=empty), (2, "", "eu-compliance-guard: no-run: score failed\n"))
+        code, out, err = self.cli(state=empty)
+        self.assertEqual((code, out, err.splitlines()[0]), (2, "", "eu-compliance-guard: no-run: score failed"))
         run = self.state / "run-20261025T000000Z"
         r.run(self.input, run)
         (run / "report.md").write_text("tampered")
         code, out, err = self.cli("--run", str(run))
         self.assertEqual((code, out), (2, ""))
-        self.assertEqual(err, "eu-compliance-guard: corrupt-run: score failed\n")
+        self.assertEqual(err.splitlines()[0], "eu-compliance-guard: corrupt-run: score failed")
         code, out, err = self.cli("--run", str(self.root / "nowhere"), "--json")
         self.assertEqual((code, out), (2, ""))
-        self.assertTrue(err.startswith("eu-compliance-guard: ") and err.endswith(": score failed\n"))
+        self.assertTrue(err.startswith("eu-compliance-guard: ") and err.splitlines()[0].endswith(": score failed"))
         self.assertNotIn(str(self.root), err)
         with self.assertRaises(SystemExit) as caught, redirect_stderr(io.StringIO()):
             main(["score", "--top", "0"])

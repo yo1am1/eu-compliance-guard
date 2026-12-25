@@ -2,11 +2,14 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from eu_compliance_guard import citations, mcp_server, models as m, revalidation as r, signing
 from eu_compliance_guard.__main__ import main
@@ -152,6 +155,32 @@ class SigningTests(Project):
                              "--principal", "two words")[0], 2)
         self.assertFalse((self.root / "signatures").exists())
 
+    def test_hostile_signature_files_are_reported_and_cannot_paint_the_terminal(self):
+        self.assertEqual(self.sign()[0], 0)
+        folder = self.root / "signatures"
+        (folder / "\x1b[2Kdecision-x: signed by alice.json").write_text("{}")
+        (folder / "deep.json").write_text("[" * 200_000)
+        (folder / "surrogate.json").write_text('{"payload":{"decision":{"id":"surrogate"},"x":"\\ud800"},"principal":"p","signature":"s"}')
+        code, out = cli("verify", "--input", self.input, "--allowed-signers", self.allowed)
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("\x1b", out)
+        self.assertIn("- '\\x1b[2Kdecision-x: signed by alice': signature INVALID", out)
+        self.assertIn("- deep: signature INVALID", out)
+        self.assertIn("- surrogate: signature INVALID", out)
+        self.assertIn("- decision-example: signed by reviewer@example.invalid; decision, law and evidence unchanged", out)
+        self.assertEqual(signing.shown("Zoë@example.invalid"), "Zoë@example.invalid")
+        self.assertEqual(signing.shown("a\u202eb"), "'a\\u202eb'")
+        with self.assertRaises(signing.SigningError):
+            signing.check_principal("alice\x1b[2K")
+
+    def test_a_signature_that_could_not_be_checked_is_an_error_not_invalid(self):
+        self.assertEqual(self.sign()[0], 0)
+        for signers in (self.root / "missing", self.root):
+            code, out = cli("verify", "--input", self.input, "--allowed-signers", signers)
+            self.assertEqual((code, out), (2, ""))
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError("ssh-keygen")):
+            self.assertEqual(cli("verify", "--input", self.input, "--allowed-signers", self.allowed), (2, ""))
+
 
 class CitationTests(Project):
     def test_citations_and_quotations_are_checked_against_the_cited_article(self):
@@ -221,6 +250,37 @@ class McpTests(Project):
                          [(None, -32700), (8, None), (None, -32700), (None, -32600), (None, -32600), (7, None)])
         self.assertTrue(mcp_server._too_deep("[" * 65 + "]" * 65))
         self.assertFalse(mcp_server._too_deep("[" * 64 + "]" * 64))
+
+    def test_the_server_process_is_utf8_in_any_locale_and_survives_broken_bytes_and_a_closed_pipe(self):
+        def server(data: bytes, stdout=subprocess.PIPE):
+            return subprocess.run([sys.executable, "-m", "eu_compliance_guard", "mcp", "--input", str(self.input)],
+                                  input=data, stdout=stdout, stderr=subprocess.PIPE, timeout=60, check=False,
+                                  cwd=FIXTURE.parents[1], env={**os.environ, "PYTHONIOENCODING": "ascii:strict"})
+        done = server('{"jsonrpc":"2.0","id":"é","method":"ping"}\n'.encode()
+                      + b'{"jsonrpc":"2.0","id":"\xff","method":"ping"}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n')
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        self.assertEqual([(item["id"], "error" in item) for item in map(json.loads, done.stdout.splitlines())],
+                         [("é", False), (None, True), (2, False)])
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as closed:
+            done = server(b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n', stdout=closed)
+        self.assertEqual((done.returncode, done.stderr), (2, b"eu-compliance-guard: io-failed: output failed\n"))
+
+    def test_an_unknown_protocol_version_is_answered_with_a_supported_one(self):
+        versions = ["2024-11-05", "2099-01-01", None, ["x"]]
+        answers = self.serve(*({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": version}}
+                               for version in versions))
+        self.assertEqual([item["result"]["protocolVersion"] for item in answers[:4]],
+                         ["2024-11-05", *[mcp_server.PROTOCOL] * 3])
+
+    def test_text_too_long_to_check_is_refused_not_cut(self):
+        text = "x " * (citations.MAX_TEXT // 2) + "Article 99 applies."
+        with self.assertRaises(mcp_server.ToolError):
+            mcp_server.call(str(self.input), "cite_check", {"text": text})
+        long = self.root / "long.md"
+        long.write_text(text)
+        self.assertEqual(cli("cite-check", long, "--input", self.input, "--run", self.run), (2, ""))
 
     def test_tools_read_the_real_project_and_latest_run(self):
         import os

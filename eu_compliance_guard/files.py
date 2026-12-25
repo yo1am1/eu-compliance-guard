@@ -1,6 +1,7 @@
 """Atomic writes of the tool's own project files: never through a link, never a half-written file."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import stat
@@ -29,6 +30,33 @@ def _swap_in(parent_fd: int, name: str, content: bytes, mode: int, exact: bool) 
         os.fsync(fd)
     os.replace(temporary, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
     os.fsync(parent_fd)
+
+
+@contextmanager
+def locked(path: str | os.PathLike):
+    """Hold the folder of a project file while it is read, changed and written back.
+
+    Two commands that change the same file then run one after the other, so neither write is lost.
+    The lock is advisory (an editor does not take it), sits on the folder itself, so no lock file is
+    left behind, and ends with the process. It is not re-entrant: one command takes it once.
+    """
+    r._primitives()
+    import fcntl
+    try:
+        with r._parent(path) as (parent_fd, _):
+            fd = os.dup(parent_fd)
+    except FileNotFoundError:
+        raise r.RevalidationError("io-failed") from None
+    except OSError:
+        raise r.RevalidationError("unsafe-path") from None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            pass  # some network file systems cannot lock a folder: write unlocked rather than not at all
+        yield
+    finally:
+        os.close(fd)
 
 
 def write_bytes(path: str | os.PathLike, content: bytes, mode: int = 0o644) -> Path:

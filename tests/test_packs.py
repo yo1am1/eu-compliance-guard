@@ -94,6 +94,10 @@ class SignedPackTests(Base):
         self.assertEqual(cli("pack", "build", "--input", self.source, "--id", "pack-fictional", "--title", "Fictional",
                              "--status", "reviewed", "--output", self.pack)[0], 0)
         self.assertEqual(cli("pack", "verify", self.pack, "--allowed-signers", allowed)[0], 1)  # not signed yet
+        sidecar = Path(str(self.pack) + ".sig")
+        sidecar.write_text("[" * 200_000)
+        self.assertEqual(cli("pack", "verify", self.pack, "--allowed-signers", allowed)[0], 1)  # unreadable is invalid
+        sidecar.unlink()
         self.assertEqual(cli("pack", "sign", self.pack, "--key", key, "--principal", "reviewer@example.invalid")[0], 0)
         code, out = cli("pack", "verify", self.pack, "--allowed-signers", allowed)
         self.assertEqual(code, 0, out)

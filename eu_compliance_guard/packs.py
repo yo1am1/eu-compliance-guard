@@ -115,7 +115,7 @@ def verify(path: str | os.PathLike, allowed_signers: str, loaded: tuple[m.Obliga
         principal, armored = stored["principal"], stored["signature"]
     except PackError:
         return result
-    except (UnicodeDecodeError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         return result | {"signature": "invalid"}
     valid = isinstance(principal, str) and isinstance(armored, str) and \
         signing.ssh_verify(content, armored, allowed_signers, principal, NAMESPACE)
@@ -134,6 +134,11 @@ def import_pack(declarations: str | os.PathLike, path: str | os.PathLike, allowe
     if checked is None and not unsigned:
         raise PackError("unsigned-pack")  # an unverified pack is imported only when asked for explicitly
     target = Path(declarations)
+    with files.locked(target):
+        return _import_into(target, pack, checked, write)
+
+
+def _import_into(target: Path, pack: m.ObligationPack, checked: dict | None, write: bool) -> dict:
     declared = r.load_input(target)
     data = json.loads(m.canonical_json(declared))
     added = {"source_targets": [], "obligations": []}
@@ -188,7 +193,7 @@ def format_starters(found: list[dict]) -> str:
 def format_verify(result: dict) -> str:
     head = f"Pack {result['pack']} revision {result['revision']} ({result['status']}, {result['digest']})"
     if result["signature"] == "valid":
-        return f"{head}: signed by {result['principal']}."
+        return f"{head}: signed by {signing.shown(result['principal'])}."
     if result["signature"] == "missing":
         return f"{head}: not signed."
     return f"{head}: signature INVALID for this allowed-signers file."
@@ -197,7 +202,7 @@ def format_verify(result: dict) -> str:
 def format_import(result: dict) -> str:
     added = result["added"]
     lines = [f"Pack {result['pack']} revision {result['revision']} ("
-             + (f"signed by {result['signed_by']}" if result["signed_by"] else "UNSIGNED, imported on request") + ")",
+             + (f"signed by {signing.shown(result['signed_by'])}" if result["signed_by"] else "UNSIGNED, imported on request") + ")",
              f"- added {len(added['obligations'])} obligation(s): {', '.join(added['obligations']) or 'none'}",
              f"- added {len(added['source_targets'])} source target(s): {', '.join(added['source_targets']) or 'none'}"]
     if result["law_mismatches"]:

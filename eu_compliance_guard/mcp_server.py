@@ -13,7 +13,8 @@ import sys
 from . import __version__, articles, authoring, citations, grounding, nextstep, prcheck, revalidation
 from .notice import LEGAL_NOTICE
 
-PROTOCOL = "2025-06-18"
+PROTOCOL = "2025-06-18"  # offered when the client asks for a version not listed here
+PROTOCOLS = ("2024-11-05", "2025-03-26", PROTOCOL, "2025-11-25")
 MAX_LINE = 2_000_000
 TOOLS = [
     {"name": "cite_check",
@@ -80,6 +81,8 @@ def _text(arguments: dict, name: str) -> str:
 def call(declarations: str, name: str, arguments: dict) -> tuple[str, dict | None]:
     if name == "cite_check":
         text = _text(arguments, "text")
+        if len(text) > citations.MAX_TEXT:
+            raise ToolError("The text is longer than cite_check reads: send it in parts.")
         bundle, catalogue = _latest(declarations)
         names = citations.act_names(bundle.declarations.source_targets) if bundle is not None else None
         report = citations.check(text, catalogue, names)
@@ -161,6 +164,7 @@ def _too_deep(line: str) -> bool:
 
 def parse(line: str):
     """One message; ValueError for anything that is not plain JSON, or nests deeper than MAX_DEPTH."""
+    line.encode("utf-8")  # a byte that is not UTF-8 arrives as a lone surrogate
     if _too_deep(line):
         raise ValueError("too deeply nested")
     try:
@@ -180,7 +184,7 @@ def handle(declarations: str, message) -> dict | None:
     params = message.get("params") if isinstance(message.get("params"), dict) else {}
     if method == "initialize":
         requested = params.get("protocolVersion")
-        return _result(identity, {"protocolVersion": requested if isinstance(requested, str) and requested else PROTOCOL,
+        return _result(identity, {"protocolVersion": requested if requested in PROTOCOLS else PROTOCOL,
                                   "capabilities": {"tools": {"listChanged": False}},
                                   "serverInfo": {"name": "eu-compliance-guard", "version": __version__},
                                   "instructions": "Read-only checks against the retained official EU text of the latest "
@@ -210,7 +214,11 @@ def handle(declarations: str, message) -> dict | None:
 
 
 def serve(declarations: str, stdin=None, stdout=None) -> int:
-    stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
+    if stdin is None:
+        stdin = sys.stdin
+        # MCP is UTF-8 whatever the locale; a broken byte must cost one message, not the server.
+        stdin.reconfigure(encoding="utf-8", errors="surrogateescape")
+    stdout = stdout or sys.stdout
     while True:
         line = stdin.readline(MAX_LINE + 1)
         if not line:
@@ -227,5 +235,5 @@ def serve(declarations: str, stdin=None, stdout=None) -> int:
             except ValueError:
                 response = _error(None, -32700, "Parse error")
         if response is not None:
-            stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+            stdout.write(json.dumps(response) + "\n")
             stdout.flush()
