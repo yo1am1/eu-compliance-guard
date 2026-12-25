@@ -37,6 +37,17 @@ class ConsolidationTests(unittest.TestCase):
         self.assertEqual(c.latest(ROWS, "32002L0058"), ("02002L0058-20091219", "2009-12-19"))
         self.assertIsNone(c.latest(b'"celex","date"\n"01995L0046-20180525",2018-05-25\n', "32002L0058"))
 
+    def test_an_answer_that_is_not_the_querys_csv_is_a_gap_never_no_newer_version(self):
+        self.assertIsNone(c.latest(b'"celex","date"\n', "32002L0058"))
+        payload = real_target_payload()
+        payload["source_targets"][-1]["intended_identifier"] = "02002L0058-20060503"
+        found = c.requests(m.RevalidationInput.model_validate(payload))
+        for body in (b"", b"service busy", b'"' + b"a" * 200_000 + b'"', b'"celex","date"\n\xff'):
+            answer = s.FetchResult(target_id="target-real-consolidation", requested_url=QUERY, started_at="x",
+                                   ended_at="y", status=200, content=body)
+            self.assertEqual(c.notes(found, [answer]), ["Source target target-real: whether a newer consolidation "
+                                                        "exists could not be checked (unreadable-answer)."])
+
     def test_csv_is_admitted_only_for_requests_that_ask_for_it(self):
         transport = FakeTransport(responses={("publications.europa.eu", s.check_url(QUERY, s.OFFICIAL_HOSTS)[1]):
                                              lambda: FakeResponse(headers=CSV_TYPE, body=ROWS)})
