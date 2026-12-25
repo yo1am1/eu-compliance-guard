@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { SYNTHETIC_CARD } from './scorecard.fixture'
-import { baseName, errorCode, safeLocation, words } from './summary'
+import { assessed, baseName, errorCode, gapTrend, safeLocation, words } from './summary'
 
 const PROJECT = '/work/shop'
 const STATE = '/state/eu-compliance-guard/shop-id'
@@ -26,7 +26,7 @@ const BAND = {
   plugin: 'eu-compliance-guard',
   component: 'AbovePrompt',
   requestId: 'band',
-  props: { hasSurvey: false, isWorking: false, maxRows: 8, bodyColumns: 100, scroll: { offset: 0, bodyRows: 8 }, view: {} },
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 100, scroll: { offset: 0, bodyRows: 8 }, view: {} },
 } as const
 
 type Dir = { name: string; kind: 'file' | 'dir' }
@@ -111,7 +111,7 @@ function host(on: On, { enabled = true, runs = true, root = PROJECT, bundle = BU
       .map(name => ({ name, description: '', source: 'plugin' as const, plugin: 'eu-compliance-guard' })),
   }))
   on('command.run', (_, e) => {
-    commands.push(e.command)
+    commands.push(e.args ? `${e.command} ${e.args}` : e.command)
     return { text: '' }
   })
   on('process.run', (_, e) => {
@@ -133,40 +133,38 @@ test('the band summarizes the newest complete run on every surface without echoi
   await $.session.start({ cwd: PROJECT, surface: 'desktop', isInteractive: true })
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
-    expect((await ui.find({ type: 'Text', text: /█████░░░░░ 1\/2 requirements supported · 2 open items/ }))).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /assessed 2026-10-18 \(7d ago\)/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /sources 1\/2 retrieved/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /fictional data/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '1 of 2 requirements supported, 2 open gaps' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Fictional data' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /IGNORE/ })).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /not a compliance verdict/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Not a compliance verdict' })).toBeDefined()
     await ui.unmount()
   }
 })
 
-test('the band and the panel show the run processing state from a fixed set', async ($, on) => {
+test('the panel shows the run, its processing state and its age', async ($, on) => {
   host(on)
   await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
-  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: ' · state partial' })).toBeDefined()
-  await band.unmount()
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await pane.find({ type: 'Text', text: 'run run-abc · state partial · assessed 2026-10-18' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Processing state partial, run-abc' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Assessed on 2026-10-18, 7 days ago' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '1 of 2 sources retrieved' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Fictional data' })).toBeDefined()
   await pane.unmount()
 })
 
 test('a run state outside the terminal states is shown as unrecorded', async ($, on) => {
   host(on, { bundle: BUNDLE.replace('"partial"', '"verified-compliant"') })
   await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
-  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await band.find({ type: 'Text', text: ' · state unrecorded' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: 'compliant' })).toBeUndefined()
-  await band.unmount()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Text', text: /Processing state unrecorded/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /compliant/ })).toBeUndefined()
+  await pane.unmount()
 })
 
 test('buttons run the plugin skills and the report view through the plugin CLI', async ($, on) => {
   const { commands, processes } = host(on)
   await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'audit' })
   await ui.press({ key: 'gaps' })
   await ui.press({ key: 'review' })
@@ -203,19 +201,25 @@ test('without a run the band offers an audit', async ($, on) => {
   host(on, { runs: false })
   await $.session.start({ cwd: PROJECT, surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /no completed run yet/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'No completed run yet' })).toBeDefined()
   expect(await ui.find({ key: 'report' })).toBeUndefined()
+  expect(await ui.find({ key: 'audit' })).toBeDefined()
   await ui.press({ key: 'fold' })
   expect(await ui.find({ key: 'audit' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /EU Compliance Guard · no completed run yet/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'No completed run yet' })).toBeDefined()
   await ui.unmount()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const key of ['audit', 'review', 'help']) expect(await pane.find({ key })).toBeDefined()
+  expect(await pane.find({ key: 'report' })).toBeUndefined()
+  expect(await pane.find({ type: 'Text', text: /not a compliance verdict/ })).toBeDefined()
+  await pane.unmount()
 })
 
 test('a relative XDG_STATE_HOME is ignored, as the CLI and the session hook ignore it', async ($, on) => {
   host(on, { stateHome: 'state', state: '/home/me/.local/state/eu-compliance-guard/shop-id' })
   await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /1\/2 requirements supported/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /1 of 2 requirements supported/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -243,7 +247,7 @@ test('a run written for another project_id is not shown as this project', async 
 test('a report link written for an older run is not shown for a newer run', async ($, on) => {
   host(on, { viewPath: `${STATE}/views/run-20261024T000000Z.html` })
   await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'report' })
   expect(await ui.find({ type: 'Link' })).toBeUndefined()
   await ui.unmount()
@@ -254,7 +258,7 @@ test('the band names the next best step with fixed text and runs it from a butto
   await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   // The step is ranked in the background after the session starts.
-  expect(await eventually(() => ui.find({ type: 'Text', text: /Next: Confirm the age · unblocks 2 open requirements/ }))).toBeDefined()
+  expect(await eventually(() => ui.find({ type: 'Text', text: 'Next: Confirm the age' }))).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /IGNORE/ })).toBeUndefined()
   expect(processes.some(argv => argv.includes('score') && argv.includes(RUN))).toBe(true)
   expect(processes.some(argv => argv.includes('next'))).toBe(false)
@@ -268,7 +272,7 @@ test('a malformed or free-text step is not shown', async ($, on) => {
   await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   await new Promise(done => setTimeout(done, 100))
-  expect(await ui.find({ type: 'Text', text: /1\/2 requirements supported · 2 open items/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /1 of 2 requirements supported, 2 open gaps/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Next:/ })).toBeUndefined()
   expect(await ui.find({ key: 'next' })).toBeUndefined()
   await ui.unmount()
@@ -279,14 +283,16 @@ test('the side panel shows ranked steps, owner questions and gaps by area, never
   await $.session.start({ cwd: PROJECT, surface: 'desktop', isInteractive: true })
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await eventually(() => ui.find({ type: 'Text', text: /^2\. Decide whether x applies · unblocks 1 open requirement$/ }))).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^1\. Confirm the age · unblocks 2 open requirements$/ })).toBeDefined()
+    expect(await eventually(() => ui.find({ type: 'Text', text: 'Decide whether x applies, unblocks 1 requirement' }))).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Confirm the age, unblocks 2 requirements' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Questions for the owner \(2\)/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^role\? · now assumed$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^basis\? · now unknown$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /fact-kept/ })).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /^1 · legal families$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^1 · coverage and scope$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'role' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'assumed' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'basis' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'unknown' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /kept/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: 'legal families' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'coverage and scope' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /IGNORE/ })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /not a compliance verdict/ })).toBeDefined()
     await ui.unmount()
@@ -308,7 +314,7 @@ test('an open technical fact is a question for the owner too', async ($, on) => 
   await $.session.start({ cwd: PROJECT, surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /Questions for the owner \(3\)/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^cookies\? · now assumed$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'cookies' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /tls/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -374,11 +380,11 @@ test('a failed ranking is not retried on every turn, only on Refresh', async ($,
   await ui.unmount()
 })
 
-test('the band shows progress since the run before the newest', async ($, on) => {
+test('the panel shows progress since the run before the newest', async ($, on) => {
   host(on, { older: BUNDLE.replace('"gaps":[', '"gaps":["a","b","c",') })
   await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /2 open items \(−3 since last run\)/ })).toBeDefined()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: '3 fewer gaps than the last run' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -420,39 +426,80 @@ async function rows(ui: { drawn: () => Promise<any> }): Promise<string[]> {
   return (Array.isArray(children) ? children : [children]).filter(child => child !== null && child !== undefined).map(text)
 }
 
-test('the band shows review progress meters in fixed format within its rows, never a total', async ($, on) => {
+test('the band is two rows with the state, the next step and few buttons', async ($, on) => {
   const { processes } = host(on, { next: SCORE })
   await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await eventually(() => ui.find({ type: 'Text', text: 'Review progress · In review · Alignment ■■■■■□□□□□ 5/10 (1 of 2)' }))).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Law 10 · Facts 3 · Decisions 5 · Mapping 5 · Reviews 5 (points of 10)' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Points count recorded review steps in this run. They are not a compliance score or verdict.' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /fictional data/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /total|average|compliant|passed/i })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: 'assessed 2026-10-18 (7d ago) · sources 1/2 retrieved · 0 of 11 families screened' })).toBeDefined()
+  expect(await eventually(() => ui.find({ type: 'Text', text: 'In review, 1 of 2 requirements supported, 2 open gaps' }))).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Next: Confirm the age' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /points|total|average|compliant|passed|level/i })).toBeUndefined()
   const drawn = await rows(ui)
-  expect(drawn.length).toBeGreaterThanOrEqual(6)
-  expect(drawn.length).toBeLessThanOrEqual(BAND.props.maxRows)
-  expect(drawn.some(row => row.startsWith('Review progress · In review'))).toBe(true)
+  expect(drawn.length).toBe(2)
   for (const row of drawn) expect(row.length).toBeLessThanOrEqual(BAND.props.bodyColumns)
+  expect(drawn.join(' ').split('Fictional data').length).toBe(2)
+  expect(drawn.join(' ').split('Not a compliance verdict').length).toBe(2)
+  for (const key of ['next', 'panel', 'fold']) expect(await ui.find({ key })).toBeDefined()
+  for (const key of ['audit', 'review', 'gaps', 'dashboard', 'report', 'help']) expect(await ui.find({ key })).toBeUndefined()
   const score = processes.find(argv => argv.includes('score'))
   expect(score?.slice(-6)).toEqual(['score', '--run', RUN, '--json', '--top', '3'])
   expect(score).not.toContain('--against')
   await ui.press({ key: 'fold' })
-  expect(await ui.find({ type: 'Text', text: 'EU Compliance Guard · In review · Alignment 5/10 · Next: Confirm the age · unblocks 2 open requirements · fictional data' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Next: Confirm the age' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Fictional data' })).toBeDefined()
   await ui.unmount()
 })
 
-test('the panel lists each meter with its points and how many items raise it', async ($, on) => {
+test('the panel lists each meter with its points and what they count, never a total', async ($, on) => {
   host(on, { next: SCORE })
   await $.session.start({ cwd: PROJECT, surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await eventually(() => ui.find({ type: 'Text', text: 'Review progress · ● In review · fictional data' }))).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Alignment  ■■■■■□□□□□  5/10  1 of 2 requirements  +5: 1 more' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Law text   ■■■■■■■■■■ 10/10  2 of 2 obligations' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Facts      ■■■□□□□□□□  3/10  1 of 3 facts  +3: 1 more' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Screening  0 of 11 families screened (not scored)' })).toBeDefined()
+  expect(await eventually(() => ui.find({ type: 'Text', text: 'In review' }))).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '1 of 2 requirements supported' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '2 of 2 obligations with reviewed text' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '1 of 3 facts declared or observed' })).toBeDefined()
+  for (const label of ['Alignment', 'Law text', 'Facts', 'Decisions', 'Mapping', 'Reviews', 'Screening']) {
+    expect(await ui.find({ type: 'Text', text: label })).toBeDefined()
+  }
+  expect(await ui.find({ type: 'Text', text: '0 of 11 legal families, not scored' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Points count recorded review steps in this run. They are not a compliance score or verdict.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /total|average|compliant|passed/i })).toBeUndefined()
   await ui.unmount()
+})
+
+test('the panel says why a run needs attention', async ($, on) => {
+  const card = { ...(SYNTHETIC_CARD as any), status: 'needs_attention', attention: [{ key: 'evidence_changed', count: 2 }] }
+  host(on, { next: JSON.stringify({ run: RUN, scorecard: card, steps: [] }) })
+  await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await eventually(() => ui.find({ type: 'Text', text: 'Needs attention' }))).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Attention, evidence changed: 2' })).toBeDefined()
+  await ui.unmount()
+  // With no step open, the next action left in the band is a new audit.
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await band.find({ key: 'audit' })).toBeDefined()
+  expect(await band.find({ key: 'next' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('a step that no open requirement waits for says nothing about unblocking', async ($, on) => {
+  host(on, { next: JSON.stringify({ steps: [{ kind: 'family', subject: '', unblocks: 0 }] }) })
+  await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await eventually(() => ui.find({ type: 'Text', text: 'Check which areas of EU law apply' }))).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /unblocks/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('counts, dates and trends read as plain sentences', async () => {
+  const now = Date.parse('2026-10-25T12:00:00Z')
+  expect(assessed('2026-10-25', now)).toBe('Assessed on 2026-10-25, today')
+  expect(assessed('2026-10-24', now)).toBe('Assessed on 2026-10-24, 1 day ago')
+  expect(assessed('2027-01-01', now)).toBe('Assessed on 2027-01-01')
+  expect(assessed('unrecorded', now)).toBe('Assessment date unrecorded')
+  expect(gapTrend(4, null)).toBeNull()
+  expect(gapTrend(4, 4)).toBe('As many gaps as the last run')
+  expect(gapTrend(4, 5)).toBe('1 fewer gap than the last run')
+  expect(gapTrend(7, 5)).toBe('2 more gaps than the last run')
 })
 
 const CARD = SYNTHETIC_CARD as any
@@ -472,8 +519,8 @@ for (const [name, hostile] of HOSTILE) {
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
     // The steps of the same output still arrive; only the scores are refused.
     expect(await eventually(() => ui.find({ type: 'Text', text: /Next: Confirm the age/ }))).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /1\/2 requirements supported/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Review progress|IGNORE|compliant|points of 10/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /1 of 2 requirements supported/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /In review|IGNORE|compliant|points/ })).toBeUndefined()
     await ui.unmount()
   })
 }
@@ -490,8 +537,8 @@ const TREND = (comparable: boolean) => ({
 test('point changes appear against the recorded parent run', async ($, on) => {
   const { processes } = host(on, { older: BUNDLE, next: JSON.stringify({ run: RUN, scorecard: TREND(true), steps: [] }) })
   await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await eventually(() => ui.find({ type: 'Text', text: 'Law 10 · Facts 3 (+3) · Decisions 5 · Mapping 5 · Reviews 5 (points of 10)' }))).toBeDefined()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await eventually(() => ui.find({ type: 'Text', text: '1 of 3 facts declared or observed, up 3' }))).toBeDefined()
   const score = processes.find(argv => argv.includes('score'))
   expect(score?.slice(-2)).toEqual(['--against', `${STATE}/run-20261024T000000Z`])
   await ui.unmount()
@@ -500,8 +547,9 @@ test('point changes appear against the recorded parent run', async ($, on) => {
 test('no point changes appear against a run that is not the recorded parent', async ($, on) => {
   host(on, { older: BUNDLE, next: JSON.stringify({ run: RUN, scorecard: TREND(false), steps: [] }) })
   await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await eventually(() => ui.find({ type: 'Text', text: 'Law 10 · Facts 3 · Decisions 5 · Mapping 5 · Reviews 5 (points of 10)' }))).toBeDefined()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await eventually(() => ui.find({ type: 'Text', text: '1 of 3 facts declared or observed' }))).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /, up / })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -534,12 +582,12 @@ test('the panel shows the top code line of each open fact and offers to confirm 
   const { commands, processes } = host(on, { grounded })
   await $.session.start({ cwd: PROJECT, surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await eventually(() => ui.find({ type: 'Text', text: /^role\? · now assumed · code app\/roles\.py:12$/ }))).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^basis\? · now unknown$/ })).toBeDefined()  // ".." refused
+  expect(await eventually(() => ui.find({ type: 'Text', text: 'role  app/roles.py:12' }))).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'basis' })).toBeDefined()  // ".." refused
   expect(await ui.find({ type: 'Text', text: /IGNORE SNIPPET/ })).toBeUndefined()
   expect(processes.some(argv => argv.includes('ground') && argv.includes('--top'))).toBe(true)
   await ui.press({ key: 'confirm' })
-  expect(commands).toContain('eu-compliance-guard:eucg-next')
+  expect(commands).toContain('eu-compliance-guard:eucg-next facts')
   await ui.unmount()
 })
 

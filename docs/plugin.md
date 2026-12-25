@@ -4,27 +4,32 @@ The plugin adds slash commands, a band above the prompt, a side panel, a static 
 It runs on Linux and macOS; Windows is not supported.
 
 **Band above the prompt.** This needs Claude Code 2.1.290 or later, in the terminal or
-the desktop app. In projects with `.eu-compliance-guard/`, it shows the latest run's
-state, open gaps, supported requirements, assessment-date age and source attempts, plus
-the next best step (for example `Next: confirm fact-minimum-age · unblocks 2 open
-requirements`). It has **Next step**, **Audit**, **Review diff**, **Gaps**, **Dashboard**,
-**Open report**, **Panel** and **Help** buttons, and `–` folds it to one line. It shows counts and
-fixed-format fields only, never gap text.
+the desktop app. In projects with `.eu-compliance-guard/`, it shows two rows: the state
+of the latest completed run (for example `In review, 1 of 2 requirements supported, 17
+open gaps`) and the next step (for example `Next: Confirm the minimum age`). **Start**
+works on that step with `/eucg-next`, **Open panel** opens the side panel, and **Hide**
+folds the band to one line. With no run, or with no step open, the band offers **Run an
+audit** instead. It shows counts and fixed-format fields only, never gap text.
 
-**Side panel.** **Panel** (or `/eucg-panel`) opens a pane beside the chat, docked in
-the desktop app and in a wide fullscreen terminal. It shows the top three next steps,
-the facts the owner still has to confirm (by id, with each one's best code line from
-`ground` and a **Confirm code evidence** button that opens `/eucg-next`), and open gaps
-counted by area, with
-buttons to work on step 1, open the dashboard, the project graph or the report, list gaps or refresh.
+**Side panel.** **Open panel** (or `/eucg-panel`) opens a pane beside the chat, docked in
+the desktop app and in a wide fullscreen terminal. From top to bottom it lists:
+
+- the state of the run, its age, and how its gap count compares with the run before it;
+- the top three next steps, with **Start step 1**;
+- the facts the owner still has to confirm, by id, each with its best code line from
+  `ground`. **Confirm against the code** goes through them with `/eucg-next facts`;
+- open gaps counted by area;
+- review progress: points out of 10 for each kind of recorded review step. They are
+  not a compliance score, and there is no total;
+- buttons that open the dashboard, the report and the project graph in your browser, and
+  buttons that list the gaps, review the diff, run an audit, refresh the panel or show help.
 
 **Dashboard** opens a one-page view of review progress: the meters, the next best
-steps and the owner's open questions, with a link to the full report. Like the board of
-the Ponytail plugin, it is a single self-contained HTML file written beside the report, with no
-build, no server and no scripts, opened straight from disk in your browser
-(`view --run <run dir> --dashboard --open`).
+steps and the owner's open questions, with a link to the full report. It is a single
+self-contained HTML file written beside the report, with no build, no server and no
+scripts (`view --run <run dir> --dashboard --open`).
 
-**Open report** writes a static HTML view of the verified run and opens it in your
+**Report** writes a static HTML view of the verified run and opens it in your
 browser. The page has no scripts, loads nothing and escapes every value. When the run
 retains an act's text (a declared file or a `--fetch-official` retrieval), each declared
 "Article N" reference expands to that article's text, and each requirement lists up to

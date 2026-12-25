@@ -3,8 +3,8 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Band, NextSteps } from '../../types'
 import {
-  daysOld, describeMeter, describeStep, meterRow, parseScores, parseSteps, progressBar, progressLine, SCORE_NOTICE, statusWord,
-  summarize, words, errorCode, baseName, parseCandidates,
+  assessed, baseName, describeAttention, describeMeter, describeStep, errorCode, gapTrend, parseCandidates, parseScores, parseSteps,
+  runCounts, SCORE_NOTICE, statusWord, summarize, unblocks, words,
 } from './summary'
 
 const LEVELS = ['lite', 'full', 'strict', 'off']
@@ -21,6 +21,8 @@ const nextSteps = atom({ plugin: 'eu-compliance-guard', key: 'next' } as const, 
 const ranking = new Set<string>()
 const PANE = 'eucg-panel'
 const PANE_TITLE = 'EU Compliance Guard'
+const PANEL_NOTICE = 'Recorded review work, not a compliance verdict or legal advice'
+const SHOWN_QUESTIONS = 12
 
 // The same default level the SessionStart hook reads: EUCG_DEFAULT_MODE, then the config file.
 async function readLevel($: EngineInterface, home: string): Promise<string> {
@@ -70,6 +72,7 @@ async function completedRuns($: EngineInterface, stateDir: string): Promise<Stor
 // at most 4 MiB, so a larger bundle is read in ranges, as bytes: a text range could cut a character.
 async function readBundle($: EngineInterface, run: StoredRun): Promise<string> {
   if (run.bundleBytes > MAX_BUNDLE_BYTES) return ''
+  if (run.bundleBytes <= READ_BYTES) return $.fs.read(`${run.dir}/bundle.json`).catch(() => '')
   const bytes = new Uint8Array(run.bundleBytes)
   try {
     for (let offset = 0; offset < bytes.length; offset += READ_BYTES) {
@@ -103,10 +106,10 @@ async function refresh($: EngineInterface, rerank = false): Promise<void> {
   const [newest, older] = identity === null ? [] : await completedRuns($, stateDir)
   if (newest !== undefined) {
     run = summarize(newest.dir, await readBundle($, newest))
-    if (run === null) problem = 'latest run could not be summarized'
+    if (run === null) problem = 'The latest run could not be summarized'
     else if (run.projectId !== identity) {
       run = null
-      problem = 'latest run belongs to another project'
+      problem = 'The latest run belongs to another project'
     }
   }
   if (run !== null && older !== undefined) {
@@ -166,14 +169,14 @@ async function rankScore($: EngineInterface, dir: string, previousDir: string | 
 }
 
 // Plugin skills may be listed bare or under the plugin's namespace.
-async function runSkill($: EngineInterface, name: string) {
+async function runSkill($: EngineInterface, name: string, args = '') {
   const commands = await $.command.list()
   const found = commands.find(command => command.name === name || command.name.endsWith(`:${name}`))
   if (found === undefined) {
     $.ui.toast(`EU Compliance Guard: /${name} is not available in this session`)
     return
   }
-  await $.command.run({ command: found.name })
+  await $.command.run({ command: found.name, args })
 }
 
 // Writes the run's HTML view with the plugin's own CLI and opens it in the default browser.
@@ -205,13 +208,6 @@ async function openGraph($: EngineInterface) {
   $.ui.toast(result?.stderr.includes('no-browser') ? `Graph written: ${path}` : 'Graph opened in your browser')
 }
 
-// "▓▓▓░░░ 3/12 requirements supported · 94 open items (−7 since last run)": progress first, never a verdict.
-function summaryLine(run: NonNullable<Band['run']>, previousGaps: number | null): string {
-  const delta = previousGaps === null ? '' : run.gaps < previousGaps ? ` (−${previousGaps - run.gaps} since last run)`
-    : run.gaps > previousGaps ? ` (+${run.gaps - previousGaps} since last run)` : ' (same as last run)'
-  return `${progressBar(run.requirements.supported, run.requirements.total)} requirements supported · ${run.gaps} open items${delta}`
-}
-
 async function openPanel($: EngineInterface) {
   const { isPlaced } = await $.ui.open({ id: PANE, title: PANE_TITLE })
   if (!isPlaced) $.ui.toast('EU Compliance Guard: this surface cannot show the panel now')
@@ -231,74 +227,129 @@ export const register: Register = on => {
     return { text: isPlaced ? 'EU Compliance Guard panel opened.' : 'This surface cannot show the panel now.' }
   })
 
-  // The panel: the band's run plus ranked steps, owner questions and gaps by area, all fixed-format.
+  // The panel: the band's run plus ranked steps, owner questions, gaps by area and progress, all fixed-format.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const { Box, Button, Link, Text } = $.ui.resolve(e)
     const b = { ...EMPTY, ...(await read($, band)) }
     const run = b.run
-    if (!b.isActive || run === null) {
+    const audit = (isMain: boolean) => (
+      <Button key="audit" label="Run an audit" variant={isMain ? 'primary' : undefined} hotkey="a" onPress={() => runSkill($, 'eucg-audit')} />
+    )
+    const review = <Button key="review" label="Review the diff" hotkey="r" onPress={() => runSkill($, 'eucg-review')} />
+    const help = <Button key="help" label="Help" hotkey="h" onPress={() => runSkill($, 'eucg-help')} />
+    if (!b.isActive) {
+      return (
+        <Text dimColor>{b.level === 'off' ? 'The default level is off; resume with /eucg.'
+          : 'No .eu-compliance-guard/ declarations in this project.'}</Text>
+      )
+    }
+    if (run === null) {
       return (
         <Box flexDirection="column" gap={1}>
-          <Text dimColor>{b.isActive ? b.problem ?? 'No completed run yet.'
-            : b.level === 'off' ? 'The default level is off; resume with /eucg.' : 'No .eu-compliance-guard/ declarations in this project.'}</Text>
-          {b.isActive ? <Button key="audit" label="Run an audit" variant="primary" onPress={() => runSkill($, 'eucg-audit')} /> : null}
+          <Text>{b.problem ?? 'No completed run yet'}</Text>
+          <Box flexDirection="row" flexWrap="wrap" gap={1}>{audit(true)}{review}{help}</Box>
+          <Text dimColor>{PANEL_NOTICE}</Text>
         </Box>
       )
     }
-    const ranked = await read($, nextSteps)
-    const isRanked = ranked?.dir === run.dir
-    const steps = isRanked ? ranked.steps : null
-    const scores = isRanked ? ranked.scores ?? null : null
-    const age = daysOld(run.assessmentDate, await $.clock.now())
-    const questions = run.questions ?? []
-    const questionsTotal = run.questionsTotal ?? questions.length
-    const areas = run.areas ?? []
+    const stored = await read($, nextSteps)
+    const ranked = stored?.dir === run.dir ? stored : null
+    const steps = ranked?.steps ?? null
+    const scores = ranked?.scores ?? null
+    const trend = gapTrend(run.gaps, b.previousGaps ?? null)
+    const questions = run.questions.slice(0, SHOWN_QUESTIONS)
+    const codeLine = (fact: string) => ranked?.candidates?.find(candidate => candidate.fact === fact)?.location
+    const view = await read($, lastView)
+    // A view written for an older run must not stand for the run the panel shows.
+    const viewForRun = view?.endsWith(`/views/${baseName(run.dir)}.html`) ? view : null
+    const heading = (text: string) => <Text weight="semibold">{text}</Text>
+    // A register line: the figure right-aligned in a margin column, then the entry and its detail.
+    const entry = (figure: string, text: string, detail = '') => (
+      <Box flexDirection="row" gap={2}>
+        <Box width={4} flexShrink={0} justifyContent="flex-end"><Text tabular>{figure}</Text></Box>
+        <Text>{text}{detail === '' ? null : <Text dimColor>{`, ${detail}`}</Text>}</Text>
+      </Box>
+    )
+    const meterRow = ({ points, label, detail }: { points: string; label: string; detail: string }) => (
+      <Box flexDirection="row" gap={2}>
+        <Box width={4} flexShrink={0} justifyContent="flex-end"><Text tabular>{points}</Text></Box>
+        <Box width={10} flexShrink={0}><Text>{label}</Text></Box>
+        <Text dimColor>{detail}</Text>
+      </Box>
+    )
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
-          <Text bold>{summaryLine(run, b.previousGaps ?? null)}</Text>
-          <Text dimColor>run {run.id} · state {run.state} · assessed {run.assessmentDate}{age === null ? '' : ` (${age}d ago)`}</Text>
-          {run.synthetic ? <Text color="yellow">fictional data</Text> : null}
+          <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
+            <Text weight="semibold" color={scores?.status === 'needs_attention' ? 'warning' : undefined}>
+              {scores ? statusWord(scores) : 'Latest run'}
+            </Text>
+            {run.synthetic ? <Text color="warning">Fictional data</Text> : null}
+          </Box>
+          <Text>{runCounts(run)}</Text>
+          {trend === null ? null : <Text>{trend}</Text>}
+          {(scores?.attention ?? []).map(item => <Text color="warning">{`Attention, ${describeAttention(item)}`}</Text>)}
+          <Text dimColor>{assessed(run.assessmentDate, await $.clock.now())}</Text>
+          {run.attempts.total > 0 ? <Text dimColor>{`${run.attempts.retrieved} of ${run.attempts.total} sources retrieved`}</Text> : null}
+          <Text dimColor>{`Processing state ${run.state}, `}<Text mono>{run.id}</Text></Text>
+          <Text dimColor>{PANEL_NOTICE}</Text>
+        </Box>
+        <Box flexDirection="column">
+          {heading('Next steps')}
+          {ranked === null ? <Text dimColor>Ranking the steps</Text> : steps === null ? <Text dimColor>Ranking unavailable; see the report</Text>
+            : steps.length === 0 ? <Text dimColor>No recorded step is open</Text> : null}
+          {(steps ?? []).map((step, index) => entry(String(index + 1), describeStep(step), unblocks(step)))}
+          {steps && steps.length > 0
+            ? <Box><Button key="next" label="Start step 1" variant="primary" hotkey="n" onPress={() => runSkill($, 'eucg-next')} /></Box> : null}
+        </Box>
+        <Box flexDirection="column">
+          {heading(`Questions for the owner (${run.questionsTotal})`)}
+          {questions.length === 0 ? <Text dimColor>Every declared fact is declared or observed</Text> : null}
+          {questions.map(item => {
+            const code = codeLine(item.id)
+            return (
+              <Box flexDirection="row" gap={2}>
+                <Box width={11} flexShrink={0}><Text dimColor>{item.basis}</Text></Box>
+                <Text>{words(item.id)}{code ? <Text dimColor mono>{`  ${code}`}</Text> : null}</Text>
+              </Box>
+            )
+          })}
+          {run.questionsTotal > questions.length ? <Text dimColor>{`${run.questionsTotal - questions.length} more in the report`}</Text> : null}
+          {questions.some(item => codeLine(item.id) !== undefined)
+            ? <Box><Button key="confirm" label="Confirm against the code" onPress={() => runSkill($, 'eucg-next', 'facts')} /></Box> : null}
+        </Box>
+        <Box flexDirection="column">
+          {heading('Open gaps by area')}
+          {run.areas.length === 0 ? <Text dimColor>No open gaps recorded</Text> : null}
+          {run.areas.map(item => entry(String(item.count), item.area))}
         </Box>
         {scores ? (
           <Box flexDirection="column">
-            <Text bold>{`Review progress · ● ${statusWord(scores)}${scores.synthetic ? ' · fictional data' : ''}`}</Text>
-            {scores.meters.map(meter => <Text>{describeMeter(meter)}</Text>)}
-            <Text>{`Screening  ${scores.screened} of 11 families screened (not scored)`}</Text>
+            {heading('Review progress, points out of 10')}
+            {scores.meters.map(meter => meterRow(describeMeter(scores, meter)))}
+            {meterRow({ points: '', label: 'Screening', detail: `${scores.screened} of 11 legal families, not scored` })}
             <Text dimColor>{SCORE_NOTICE}</Text>
           </Box>
         ) : null}
         <Box flexDirection="column">
-          <Text bold>Next best steps</Text>
-          {!isRanked ? <Text dimColor>ranking…</Text> : steps === null ? <Text dimColor>Ranking unavailable; see the report.</Text>
-            : steps.length === 0 ? <Text dimColor>No recorded step is open.</Text> : null}
-          {(steps ?? []).map((step, index) => <Text>{`${index + 1}. ${describeStep(step)}`}</Text>)}
-          {steps && steps.length > 0 ? <Button key="next" label="Work on step 1" variant="primary" onPress={() => runSkill($, 'eucg-next')} /> : null}
+          {heading('Open in the browser')}
+          <Box flexDirection="row" flexWrap="wrap" gap={1}>
+            <Button key="dashboard" label="Dashboard" hotkey="d" onPress={() => openReport($, run.dir, true)} />
+            <Button key="report" label="Report" hotkey="o" onPress={() => openReport($, run.dir)} />
+            <Button key="graph" label="Project graph" onPress={() => openGraph($)} />
+          </Box>
+          {viewForRun ? <Link href={`file://${viewForRun}`} label="Link to the written report" /> : null}
         </Box>
         <Box flexDirection="column">
-          <Text bold>Questions for the owner ({questionsTotal})</Text>
-          {questions.length === 0 ? <Text dimColor>Every declared fact is declared or observed.</Text> : null}
-          {questions.slice(0, 12).map(item => {
-            const code = (isRanked ? ranked.candidates ?? [] : []).find(candidate => candidate.fact === item.id)
-            return <Text>{`${words(item.id)}? · now ${item.basis}${code ? ` · code ${code.location}` : ''}`}</Text>
-          })}
-          {questionsTotal > 12 ? <Text dimColor>{`and ${questionsTotal - 12} more in the report`}</Text> : null}
-          {isRanked && (ranked.candidates ?? []).some(candidate => questions.some(item => item.id === candidate.fact))
-            ? <Button key="confirm" label="Confirm code evidence" onPress={() => runSkill($, 'eucg-next')} /> : null}
+          {heading('Continue in the chat')}
+          <Box flexDirection="row" flexWrap="wrap" gap={1}>
+            <Button key="gaps" label="List the gaps" hotkey="g" onPress={() => runSkill($, 'eucg-gaps')} />
+            {review}
+            {audit(false)}
+            <Button key="refresh" label="Refresh" onPress={() => refresh($, true)} />
+            {help}
+          </Box>
         </Box>
-        <Box flexDirection="column">
-          <Text bold>Open gaps by area</Text>
-          {areas.length === 0 ? <Text dimColor>No open gaps recorded.</Text> : null}
-          {areas.map(item => <Text>{`${item.count} · ${item.area}`}</Text>)}
-        </Box>
-        <Box flexDirection="row" gap={1}>
-          <Button key="dashboard" label="Dashboard" variant="primary" onPress={() => openReport($, run.dir, true)} />
-          <Button key="graph" label="Graph" onPress={() => openGraph($)} />
-          <Button key="report" label="Open report" onPress={() => openReport($, run.dir)} />
-          <Button key="gaps" label="Gaps" onPress={() => runSkill($, 'eucg-gaps')} />
-          <Button key="refresh" label="Refresh" onPress={() => refresh($, true)} />
-        </Box>
-        <Text dimColor>Workflow guidance from the recorded run; not a compliance verdict or legal advice.</Text>
       </Box>
     )
   })
@@ -310,72 +361,47 @@ export const register: Register = on => {
     return done
   })
 
+  // Two rows: the state of the latest run, then the one next action. Everything else is in the panel.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const b = { ...EMPTY, ...(await read($, band)) }
     if (e.props.hasSurvey || !b.isActive) return next(e)
-    const { Box, Button, Link, Text } = $.ui.resolve(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
     const folded = await read($, isFolded)
     const run = b.run
-    const age = run ? daysOld(run.assessmentDate, await $.clock.now()) : null
-    const fold = (
-      <Button key="fold" label={folded ? '+' : '–'} plain onPress={() => update($, isFolded, value => !value)} />
-    )
-    const ranked = await read($, nextSteps)
-    const stepForRun = run && ranked?.dir === run.dir ? ranked.steps?.[0] ?? null : null
-    const scores = run && ranked?.dir === run.dir ? ranked.scores ?? null : null
-    const status = !run ? b.problem ?? 'no completed run yet' : scores ? progressLine(scores) : summaryLine(run, b.previousGaps ?? null)
+    const stored = await read($, nextSteps)
+    const ranked = run !== null && stored?.dir === run.dir ? stored : null
+    const step = ranked?.steps?.[0]
+    const scores = ranked?.scores ?? null
+    const action = step === undefined ? null : `Next: ${describeStep(step)}`
+    const status = run === null ? b.problem ?? 'No completed run yet' : scores ? `${statusWord(scores)}, ${runCounts(run)}` : runCounts(run)
+    const fictional = run?.synthetic ? <Text color="warning">Fictional data</Text> : null
+    const fold = <Button key="fold" label={folded ? 'Show' : 'Hide'} plain dimColor onPress={() => update($, isFolded, value => !value)} />
     if (folded) {
-      const alignment = scores?.meters[0]
-      const brief = scores && alignment
-        ? `${statusWord(scores)} · Alignment ${alignment.points === null ? 'not scored' : `${alignment.points}/10`}`
-          + (stepForRun ? ` · Next: ${describeStep(stepForRun)}` : '') + (scores.synthetic ? ' · fictional data' : '')
-        : status
       return (
-        <Box flexDirection="row" gap={1}>
-          <Text dimColor>EU Compliance Guard · {brief}</Text>
+        <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
+          <Text dimColor>EU Compliance Guard</Text>
+          <Text dimColor>{action ?? status}</Text>
+          {fictional}
           {fold}
         </Box>
       )
     }
-    const view = await read($, lastView)
-    const context = run ? (
-      <Text dimColor>
-        {`${scores ? '' : ' · '}assessed ${run.assessmentDate}${age === null ? '' : ` (${age}d ago)`}`}
-        {run.attempts.total > 0 ? ` · sources ${run.attempts.retrieved}/${run.attempts.total} retrieved` : ''}
-      </Text>
-    ) : null
-    // A view written for an older run must not stand for the newest run the band summarizes.
-    const runName = run ? baseName(run.dir) : null
-    const viewForRun = view && runName && view.endsWith(`/views/${runName}.html`) ? view : null
+    const isRanking = run !== null && ranked === null
     return (
       <Box flexDirection="column">
-        <Box flexDirection="row" gap={1}>
-          <Text bold>EU Compliance Guard</Text>
-          <Text dimColor>default level {b.level}</Text>
-          {run?.synthetic ? <Text color="yellow">fictional data</Text> : null}
+        <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
+          <Text weight="semibold">EU Compliance Guard</Text>
+          <Text>{status}</Text>
+          {fictional}
           {fold}
         </Box>
-        <Text>
-          {status}
-          {run ? <Text dimColor>{` · state ${run.state}`}</Text> : null}
-          {run && !scores ? context : null}
-        </Text>
-        {scores ? <Text dimColor>{meterRow(scores)}</Text> : null}
-        {/* With meters the context gets its own row, so each row fits the band's width. */}
-        {scores ? <Text dimColor>{context}{` · ${scores.screened} of 11 families screened`}</Text> : null}
-        {stepForRun ? <Text color="cyan">Next: {describeStep(stepForRun)}</Text> : null}
-        <Box flexDirection="row" gap={1}>
-          {stepForRun ? <Button key="next" label="Next step" variant="primary" hotkey="n" onPress={() => runSkill($, 'eucg-next')} /> : null}
-          <Button key="audit" label="Audit" variant={stepForRun ? undefined : 'primary'} hotkey="a" onPress={() => runSkill($, 'eucg-audit')} />
-          <Button key="review" label="Review diff" hotkey="r" onPress={() => runSkill($, 'eucg-review')} />
-          {run ? <Button key="gaps" label="Gaps" hotkey="g" onPress={() => runSkill($, 'eucg-gaps')} /> : null}
-          {run ? <Button key="dashboard" label="Dashboard" hotkey="d" onPress={() => openReport($, run.dir, true)} /> : null}
-          {run ? <Button key="report" label="Open report" hotkey="o" onPress={() => openReport($, run.dir)} /> : null}
-          {run ? <Button key="panel" label="Panel" hotkey="p" onPress={() => openPanel($)} /> : null}
-          <Button key="help" label="Help" hotkey="h" onPress={() => runSkill($, 'eucg-help')} />
+        <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
+          {action !== null ? <Text>{action}</Text> : isRanking ? <Text dimColor>Ranking the next step</Text> : null}
+          {action !== null ? <Button key="next" label="Start" variant="primary" hotkey="n" onPress={() => runSkill($, 'eucg-next')} />
+            : isRanking ? null : <Button key="audit" label="Run an audit" variant="primary" hotkey="a" onPress={() => runSkill($, 'eucg-audit')} />}
+          <Button key="panel" label="Open panel" hotkey="p" onPress={() => openPanel($)} />
+          <Text dimColor>Not a compliance verdict</Text>
         </Box>
-        {viewForRun ? <Link href={`file://${viewForRun}`} label={`Report view: ${viewForRun}`} /> : null}
-        <Text dimColor>{scores ? SCORE_NOTICE : 'Processing state is not a compliance verdict.'}</Text>
       </Box>
     )
   })
