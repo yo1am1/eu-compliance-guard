@@ -1,5 +1,13 @@
 # EU Compliance Guard 2.0: landscape and unique bets
 
+> **A planning record, not product documentation.** It explains how the scope of 2.0 was chosen in
+> November 2026. What it says about other projects was gathered by survey, was not re-checked and
+> will be out of date; check a project's own page before relying on it. Bets 1 to 4 shipped in 2.0
+> (`lock`, `impact`, `sign` and `verify`, `cite-check`), as did the imports of bet 6; bet 7 shipped
+> in 2.3 (`timeline`). Bet 5 is partly built: `pr-check` names candidate families but does not quote
+> articles. The command names proposed below are not the final ones; see the
+> [command-line reference](cli.md).
+
 *Prepared 2026-11-04 from five research surveys: privacy-as-code, law-as-code, AI Act tools, GRC, and agent tools.*
 
 **How far this was checked.** I could not re-check the GitHub data myself because this session has no GitHub API access to these repositories. All star counts, commit dates, licences and archive states below come from the surveys and have not been checked again. Where the surveys disagree, the item is marked **[unverified]**. The 2.0 brainstorm is not in the current working tree. It exists only on branch `claude/roadmap-v1.5-v2` (commit `5705092`, `memory-bank/intents/003-compliance-workspace-v2/requirements.md`), and I read it from there.

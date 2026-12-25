@@ -19,6 +19,8 @@
 | 2.6.1 | Fixes from a seven-agent audit of 2.6.0; `scope.technical` for technical facts | Released |
 | 3.0 | A breakthrough once 2.5 is stable; candidates in the intent | Not approved |
 
+The scope of 2.0 came from a [survey of related tools](v2-landscape-research.md).
+
 The tool covers the EU and the UK; the US is not planned (Owner decision, 2026-11-06).
 
 The plan follows the specsmd flow: the Owner approves an intent's requirements, then
