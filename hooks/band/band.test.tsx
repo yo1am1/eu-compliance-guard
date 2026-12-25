@@ -55,7 +55,7 @@ async function eventually<T>(probe: () => Promise<T | undefined>): Promise<T | u
   return undefined
 }
 
-function host(on: On, { enabled = true, runs = true, root = PROJECT, bundle = BUNDLE, viewPath = `${STATE}/views/run-20261025T000000Z.html`, next = NEXT, older = '', stateHome = '/state', state = STATE, level = '', grounded = '' } = {}) {
+function host(on: On, { enabled = true, runs = true, root = PROJECT, bundle = BUNDLE, viewPath = `${STATE}/views/run-20261025T000000Z.html`, next = NEXT, older = '', stateHome = '/state', state = STATE, level = '', grounded = '', extra = {} as Record<string, { bundle: string; completedMs: number }> } = {}) {
   const dirs: Record<string, Dir[]> = {
     [PROJECT]: enabled ? [{ name: '.eu-compliance-guard', kind: 'dir' }] : [],
     [state]: runs ? [{ name: 'run-20261025T000000Z', kind: 'dir' }, { name: 'run-incomplete', kind: 'dir' }, { name: 'views', kind: 'dir' }] : [],
@@ -64,8 +64,17 @@ function host(on: On, { enabled = true, runs = true, root = PROJECT, bundle = BU
   }
   if (older !== '') {
     dirs[state].push({ name: 'run-20261024T000000Z', kind: 'dir' })
-    dirs[`${state}/run-20261024T000000Z`] = [{ name: 'complete.json', kind: 'file' }]
+    dirs[`${state}/run-20261024T000000Z`] = [{ name: 'complete.json', kind: 'file' }, { name: 'bundle.json', kind: 'file' }]
   }
+  const bundles: Record<string, string> = { 'run-20261025T000000Z': bundle, 'run-20261024T000000Z': older }
+  const completed: Record<string, number> = {}
+  for (const [name, run] of Object.entries(extra)) {
+    dirs[state].push({ name, kind: 'dir' })
+    dirs[`${state}/${name}`] = [{ name: 'complete.json', kind: 'file' }, { name: 'bundle.json', kind: 'file' }]
+    bundles[name] = run.bundle
+    completed[name] = run.completedMs
+  }
+  const stored = (path: string) => new TextEncoder().encode(bundles[path.split('/').at(-2) ?? ''] ?? '')
   const commands: string[] = []
   const processes: (readonly string[])[] = []
   const opened: string[] = []
@@ -82,11 +91,18 @@ function host(on: On, { enabled = true, runs = true, root = PROJECT, bundle = BU
   on('fs.list', (_, e) => {
     const entries = dirs[e.path]
     if (entries === undefined) throw new Error('missing')
-    return { value: entries.map(entry => ({ ...entry, size: 0, mtimeMs: 0, isLink: false })) }
+    return { value: entries.map(entry => ({ ...entry, isLink: false,
+      size: entry.name === 'bundle.json' ? stored(`${e.path}/bundle.json`).length : 0,
+      // As the engine lists them: a time for a file, 0 for a directory.
+      mtimeMs: entry.name === 'complete.json' ? completed[e.path.split('/').at(-1) ?? ''] ?? 0 : 0 })) }
   })
   on('fs.read', (_, e) => {
-    if (e.path === `${state}/run-20261025T000000Z/bundle.json`) return { value: bundle }
-    if (older !== '' && e.path === `${state}/run-20261024T000000Z/bundle.json`) return { value: older }
+    if (e.path.endsWith('/bundle.json')) {
+      const bytes = stored(e.path)
+      const range = bytes.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? bytes.length))
+      if (range.length > 4 * 1024 * 1024) throw new Error('over 4 MiB') // The engine's own limit for one read.
+      return { value: e.as === 'bytes' ? { base64: range.toBase64() } : new TextDecoder().decode(range) }
+    }
     if (e.path === `${PROJECT}/.eu-compliance-guard/declarations.json`) return { value: '{"project_id": "shop-id"}' }
     throw new Error('missing')
   })
@@ -363,6 +379,33 @@ test('the band shows progress since the run before the newest', async ($, on) =>
   await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /2 open items \(−3 since last run\)/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the newest run is the one completed last, whatever its name', async ($, on) => {
+  const named = (id: string) => BUNDLE.replace('run-abc', id)
+  host(on, { extra: { 'run-9': { bundle: named('id-nine'), completedMs: 9 }, 'run-10': { bundle: named('id-ten'), completedMs: 10 } } })
+  await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /id-ten/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a bundle over one read of 4 MiB is still summarized', async ($, on) => {
+  // Two-byte characters at an odd offset, so a range edge falls inside one.
+  const padded = (size: number) => JSON.stringify({ ...JSON.parse(BUNDLE), pad: 'é'.repeat(size / 2) })
+  host(on, { bundle: padded(5 * 1024 * 1024) })
+  await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /requirements supported/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a bundle over 16 MiB is refused', async ($, on) => {
+  host(on, { bundle: JSON.stringify({ ...JSON.parse(BUNDLE), pad: 'x'.repeat(16 * 1024 * 1024) }) })
+  await $.session.start({ cwd: PROJECT, surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /could not be summarized/ })).toBeDefined()
   await ui.unmount()
 })
 

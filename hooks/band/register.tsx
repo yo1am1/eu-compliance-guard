@@ -8,6 +8,8 @@ import {
 } from './summary'
 
 const LEVELS = ['lite', 'full', 'strict', 'off']
+const MAX_BUNDLE_BYTES = 16 * 1024 * 1024 // models.MAX_BUNDLE_BYTES, as the session hook reads.
+const READ_BYTES = 4 * 1024 * 1024
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
 const EMPTY: Band = { isActive: false, level: 'full', stateDir: '', run: null, problem: null }
 // Shape tags decline values an earlier version stored, which outlive a reload.
@@ -35,7 +37,6 @@ async function readLevel($: EngineInterface, home: string): Promise<string> {
   return LEVELS.includes(level) ? level : 'full'
 }
 
-// Finds the newest completed run (latest completion, then name) and summarizes it.
 // The declared project_id keys run storage, exactly as `eu-compliance-guard state-dir` and the session hook do.
 async function declaredProject($: EngineInterface, project: string): Promise<string | null> {
   try {
@@ -44,6 +45,42 @@ async function declaredProject($: EngineInterface, project: string): Promise<str
   } catch {
     return null
   }
+}
+
+type StoredRun = { dir: string; name: string; completedMs: number; bundleBytes: number }
+
+// The two runs completed last, newest first: the marker written last, then the later name, as `next` and the
+// session hook order them. A listing gives a directory no time, so the marker's own time is read.
+async function completedRuns($: EngineInterface, stateDir: string): Promise<StoredRun[]> {
+  const folders = (await $.fs.list(stateDir).catch(() => []))
+    .filter(entry => entry.kind === 'dir' && !entry.isLink && entry.name.startsWith('run-'))
+  const runs = await Promise.all(folders.map(async ({ name }) => {
+    const files = await $.fs.list(`${stateDir}/${name}`).catch(() => [])
+    const marker = files.find(file => file.name === 'complete.json' && file.kind === 'file')
+    const bundle = files.find(file => file.name === 'bundle.json' && file.kind === 'file')
+    return marker === undefined ? null
+      : { dir: `${stateDir}/${name}`, name, completedMs: marker.mtimeMs, bundleBytes: bundle?.size ?? 0 }
+  }))
+  return runs.filter(run => run !== null)
+    .sort((a, b) => b.completedMs - a.completedMs || (a.name < b.name ? 1 : -1))
+    .slice(0, 2)
+}
+
+// The bundle's text, '' when it cannot be read or is over the size a run may have. One read answers
+// at most 4 MiB, so a larger bundle is read in ranges, as bytes: a text range could cut a character.
+async function readBundle($: EngineInterface, run: StoredRun): Promise<string> {
+  if (run.bundleBytes > MAX_BUNDLE_BYTES) return ''
+  const bytes = new Uint8Array(run.bundleBytes)
+  try {
+    for (let offset = 0; offset < bytes.length; offset += READ_BYTES) {
+      const length = Math.min(READ_BYTES, bytes.length - offset)
+      const { base64 } = await $.fs.read(`${run.dir}/bundle.json`, { as: 'bytes', offset, length })
+      bytes.set(Uint8Array.fromBase64(base64), offset)
+    }
+  } catch {
+    return ''
+  }
+  return new TextDecoder().decode(bytes)
 }
 
 // An empty or relative XDG_STATE_HOME counts as unset (XDG Base Directory spec), as in the session hook and the CLI.
@@ -59,35 +96,25 @@ async function refresh($: EngineInterface, rerank = false): Promise<void> {
   const configured = (await $.env.get('XDG_STATE_HOME')) ?? ''
   const stateHome = configured.startsWith('/') ? configured : `${home}/.local/state`
   const stateDir = identity ? `${stateHome}/eu-compliance-guard/${identity}` : ''
-  let run = null
+  let run: Band['run'] = null
   let problem = null
   let previousGaps: number | null = null
   let previousDir: string | null = null
-  if (identity !== null) {
-    const runs = (await $.fs.list(stateDir).catch(() => []))
-      .filter(entry => entry.kind === 'dir' && !entry.isLink && entry.name.startsWith('run-'))
-      // Newest completion first: a run folder changes last when its completion marker is written.
-      .sort((a, b) => b.mtimeMs - a.mtimeMs || (a.name < b.name ? 1 : a.name > b.name ? -1 : 0))
-      .map(entry => entry.name)
-    for (const name of runs) {
-      const files = await $.fs.list(`${stateDir}/${name}`).catch(() => [])
-      if (!files.some(file => file.name === 'complete.json' && file.kind === 'file')) continue
-      if (run !== null) {
-        // The run before the newest, for progress since then.
-        const previous = summarize(`${stateDir}/${name}`, await $.fs.read(`${stateDir}/${name}/bundle.json`).catch(() => ''))
-        if (previous?.projectId === identity) {
-          previousGaps = previous.gaps
-          previousDir = `${stateDir}/${name}`
-        }
-        break
-      }
-      run = summarize(`${stateDir}/${name}`, await $.fs.read(`${stateDir}/${name}/bundle.json`).catch(() => ''))
-      if (run === null) problem = 'latest run could not be summarized'
-      else if (run.projectId !== identity) {
-        run = null
-        problem = 'latest run belongs to another project'
-      }
-      if (run === null) break
+  const [newest, older] = identity === null ? [] : await completedRuns($, stateDir)
+  if (newest !== undefined) {
+    run = summarize(newest.dir, await readBundle($, newest))
+    if (run === null) problem = 'latest run could not be summarized'
+    else if (run.projectId !== identity) {
+      run = null
+      problem = 'latest run belongs to another project'
+    }
+  }
+  if (run !== null && older !== undefined) {
+    // The run before the newest, for progress since then.
+    const previous = summarize(older.dir, await readBundle($, older))
+    if (previous?.projectId === identity) {
+      previousGaps = previous.gaps
+      previousDir = older.dir
     }
   }
   await update($, band, () => ({ isActive, level, stateDir, run, problem, previousGaps, previousDir }))
