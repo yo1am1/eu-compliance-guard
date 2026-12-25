@@ -237,7 +237,7 @@ class TimelineTests(unittest.TestCase):
                               ("2024-10-17", "nis2", "transposition", "reached"), ("2018-05-25", "gdpr", "applies", "reached")},
                              final)
         for entry in entries:  # every quotation is the act's own text
-            self.assertIn(entry["quote"].rstrip("…"), " ".join(self.acts[entry["act"]][entry["article"]]["text"].split()))
+            self.assertIn(entry["quote"].strip("…"), " ".join(self.acts[entry["act"]][entry["article"]]["text"].split()))
         self.assertEqual(entries, sorted(entries, key=lambda e: (e["date"], e["act"], e["article"], e["quote"])))
         self.assertEqual(timeline.timeline(self.acts, "2026-11-06"), entries)  # deterministic
         self.assertIsNone(timeline.timeline(self.acts)[0]["status"])
@@ -253,6 +253,22 @@ class TimelineTests(unittest.TestCase):
         # A non-ASCII digit is not a day and never crashes the timeline.
         self.assertEqual(timeline._dates("shall apply from ² August 2026 or 2 August ²⁰²⁶"), [])
         self.assertEqual(timeline._kind("Member States shall bring into force the provisions"), "transposition")
+
+    def test_the_quotation_of_a_long_clause_shows_its_date(self):
+        from eu_compliance_guard import timeline
+        clause = "It shall apply to " + "fictional operators, " * 30 + "from 2 August 2026 " + "and so on, " * 60 + "from 3 August 2027."
+        entries = timeline.timeline({"act": {"Article 1": {"title": "", "text": clause}}})
+        self.assertEqual([entry["date"] for entry in entries], ["2026-08-02", "2027-08-03"])
+        for entry, written in zip(entries, ("2 August 2026", "3 August 2027")):
+            self.assertIn(written, entry["quote"])
+            self.assertLessEqual(len(entry["quote"]), timeline.MAX_QUOTE)
+            self.assertIn(entry["quote"].strip("…"), clause)
+
+    def test_a_date_on_which_something_ceases_to_apply_is_not_an_application_date(self):
+        from eu_compliance_guard import timeline
+        self.assertIsNone(timeline._kind("Article 5 shall cease to apply from 3 August 2026."))
+        self.assertIsNone(timeline._kind("Article 5 does not apply from 3 August 2026."))
+        self.assertEqual(timeline._kind("Article 5 shall cease to apply, and Article 6 shall apply from 3 August 2026."), "applies")
 
     def test_eprivacy_dates_are_its_own(self):
         from eu_compliance_guard import timeline
