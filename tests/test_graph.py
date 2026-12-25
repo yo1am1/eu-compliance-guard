@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+import warnings
 from typing import get_args
 
 from pydantic import ValidationError
@@ -329,6 +330,23 @@ class GraphTests(unittest.TestCase):
         (root / "a.py").write_text("from elsewhere import *\n\ndef start(email):\n    relay(email)\n    mid(email)\n\n"
                                    "def mid(x):\n    import b\n    b.relay(x)\n")
         self.assertEqual([g.describe_flow(flow) for flow in g.flows(g.build_graph(root))], [route.format(3, 7)])
+
+    def test_a_byte_order_mark_parses_and_the_projects_warnings_stay_quiet(self):
+        with tempfile.TemporaryDirectory() as folder, warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            (Path(folder) / "a.py").write_bytes(b"\xef\xbb\xbfdef first():\n    return '\\d'\n")
+            graph = g.build_graph(Path(folder))
+        self.assertEqual((graph.parsed, graph.skipped, caught), (1, 0, []))
+
+    def test_test_code_starts_no_flow_and_is_listed_last(self):
+        source = "def check(email):\n    openai.complete(email)\n"
+        with tempfile.TemporaryDirectory() as folder:
+            for path in ("app/tests.py", "web/store_spec.py", "zebra.py"):
+                (Path(folder) / path).parent.mkdir(exist_ok=True)
+                (Path(folder) / path).write_text(source)
+            graph = g.build_graph(Path(folder))
+        self.assertEqual([flow["hops"][0]["location"] for flow in g.flows(graph)], ["zebra.py:1"])
+        self.assertLess(g.format_graph(graph).index("zebra.py:1"), g.format_graph(graph).index("app/tests.py:1"))
 
     def test_the_contract_rejects_dangling_or_unsorted_edges(self):
         graph = g.build_graph(self.root)

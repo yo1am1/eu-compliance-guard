@@ -16,6 +16,7 @@ import functools
 import hashlib
 import json
 from pathlib import Path
+import warnings
 
 from . import grounding, models as m, prcheck
 
@@ -91,15 +92,6 @@ def _data(identifiers: set[str]) -> list[str]:
     for identifier in identifiers:
         kinds |= _identifier_data(identifier)
     return [kind for kind in DATA if kind in kinds]
-
-
-def is_test_file(path: str) -> bool:
-    """Test code: a tests or benches folder, test_*.py, *_test.py, *_test.rs, tests.rs or conftest.py.
-    Its data is fixtures, not processing."""
-    parts = path.split("/")
-    name = parts[-1]
-    return any(part in ("tests", "test", "testing", "benches") for part in parts[:-1]) or name.startswith("test_") \
-        or name.endswith(("_test.py", "_test.rs")) or name in ("conftest.py", "tests.rs")
 
 
 def _called(call: ast.Call) -> tuple[str | None, str] | None:
@@ -468,8 +460,10 @@ def _rust_graph(files) -> tuple[dict, set, int, int, list]:
     return nodes, edges, len(read), skipped, rust
 
 
-def build_graph(root: Path, exclude: frozenset[str] = frozenset()) -> m.ProjectGraph:
-    files, skipped = grounding.read_project(Path(root), exclude)
+def build_graph(root: Path, exclude: frozenset[str] = frozenset(),
+                project: tuple[list[tuple[str, bytes, str]], int] | None = None) -> m.ProjectGraph:
+    """The graph of the project below root; `project` is what `read_project` returned, when already read."""
+    files, skipped = project or grounding.read_project(Path(root), exclude)
     python = [(path, raw, text) for path, raw, text in files if path.endswith(".py")]
     modules = {_module(path): path for path, _, _ in python}
     # shortcut: only a top-level src/ folder is a source root (src/app/x.py is also `app.x`); a project
@@ -488,7 +482,9 @@ def build_graph(root: Path, exclude: frozenset[str] = frozenset()) -> m.ProjectG
     parsed = 0
     for path, _, text in python:
         try:
-            tree = ast.parse(text, filename=path)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # "invalid escape sequence" is about the project, not for our stderr
+                tree = ast.parse(text, filename=path)
         except (SyntaxError, ValueError, RecursionError, MemoryError):
             skipped += 1
             continue
@@ -573,7 +569,7 @@ def flows(graph: m.ProjectGraph, max_depth: int = MAX_FLOW_DEPTH) -> list[dict]:
         targets.sort(key=lambda item: (item[1] != "extracted", item))  # extracted calls are followed first
     found = []
     for start in sorted(node.id for node in graph.nodes
-                        if node.kind == "function" and node.data and not is_test_file(node.path)):
+                        if node.kind == "function" and node.data and not grounding.is_test_file(node.path)):
         previous: dict[str, tuple[str, str] | None] = {start: None}
         guesses = {start: 0}
         frontier = [start]
@@ -652,14 +648,15 @@ def format_graph(graph: m.ProjectGraph, top: int = 10) -> str:
     ambiguous = sum(edge.provenance == "ambiguous" for edge in calls)
     omitted = (f" · the project is larger than the graph's limits: {graph.omitted_nodes} definitions and "
                f"{graph.omitted_edges} links left out, ambiguous calls first" if graph.omitted_nodes or graph.omitted_edges else "")
-    lines = [f"{graph.parsed} of {graph.files} Python and Rust files parsed ({graph.skipped} skipped) · digest {graph.digest[:19]}…" + omitted,
+    skipped = f"{graph.skipped} skipped" + (": unreadable, unparsable or over the reading limits" if graph.skipped else "")
+    lines = [f"{graph.parsed} of {graph.files} Python and Rust files parsed ({skipped}) · digest {graph.digest[:19]}…" + omitted,
              f"{kinds['class']} classes · {kinds['function']} functions · {len(calls)} calls ({ambiguous} ambiguous) · "
              f"{sum(edge.kind == 'imports' for edge in graph.edges)} imports"]
     tagged = Counter(concept for node in graph.nodes if node.kind != "file" for concept in node.concepts)
     if tagged:
         lines.append("concepts in functions and classes: " + ", ".join(f"{name} {count}" for name, count in sorted(tagged.items())))
     sensitive = [node for node in graph.nodes if node.kind == "function" and node.concepts]
-    for node in sorted(sensitive, key=lambda item: (-len(item.concepts), item.path, item.line))[:top]:
+    for node in sorted(sensitive, key=lambda item: (grounding.is_test_file(item.path), -len(item.concepts), item.path, item.line))[:top]:
         lines.append(f"  {node.path}:{node.line}  {node.name}  [{', '.join(node.concepts)}]")
     lines.append(graph.notice)
     return "\n".join(lines)

@@ -7,10 +7,9 @@ changed file. It never decides what the law requires; "no touchpoints" is not a 
 """
 from __future__ import annotations
 
-
 from . import files, models as m
 from .errors import CodedError
-from .grounding import CONCEPTS, SKIP_DIRS, TEXT_NAMES, TEXT_SUFFIXES, tokens
+from .grounding import CONCEPTS, is_project_file, printable, tokens
 
 # Lets a workflow find and update its own comment, never another bot's.
 MARKER = "<!-- eu-compliance-guard-pr-check -->"
@@ -172,13 +171,6 @@ def _lines(text: str) -> list[str]:
     return [line[:-1] if line.endswith("\r") else line for line in _plain(text).split("\n")]
 
 
-def _text_file(path: str) -> bool:
-    parts = path.split("/")
-    name = parts[-1]
-    return (not any(part in SKIP_DIRS for part in parts[:-1])
-            and (name in TEXT_NAMES or any(name.endswith(suffix) for suffix in TEXT_SUFFIXES)))
-
-
 def _number(text: str) -> int | None:
     """An ASCII decimal hunk number of at most 12 digits, or None."""
     return int(text) if 0 < len(text) <= 12 and text.isascii() and text.isdigit() else None
@@ -326,7 +318,7 @@ def _mentioned(concept: str, declared_terms: set[str]) -> bool:
 
 
 def _snippet(text: str) -> str:
-    text = " ".join(text.replace("`", "'").split())
+    text = " ".join(printable(text).replace("`", "'").split())
     return text if len(text) <= SNIPPET else text[:SNIPPET - 1] + "…"
 
 
@@ -361,12 +353,14 @@ def pr_check(diff: str, declared: m.RevalidationInput | None = None, project_gra
         raise PRCheckError("capacity-exceeded")
     added, touched, files = parse_diff(diff)
     found: dict[str, list[str]] = {}
+    not_screened = 0
     for path, lines in sorted(added.items()):
-        if not _text_file(path):  # code and text only; SKIP_DIRS leaves out the tool's own folder too
+        if not is_project_file(path):  # the files ground reads too, so both see the same project
+            not_screened += 1
             continue
         for number, text in lines:
             for concept in concepts_in(text):
-                found.setdefault(concept, []).append(f"{path}:{number}  {_snippet(text)}")
+                found.setdefault(concept, []).append(f"{printable(path)}:{number}  {_snippet(text)}")
     vocabulary_declared: set[str] = set()
     pinned, requirements = [], []
     if declared is not None:
@@ -395,7 +389,7 @@ def pr_check(diff: str, declared: m.RevalidationInput | None = None, project_gra
     flows = (_touched_flows(added, declared, project_graph, root_prefix, by_evidence)
              if declared is not None and project_graph is not None else [])
     attention = sum(not item["declared"] for item in touchpoints) + len(pinned) + len(requirements) + len(flows)
-    return {"files": files, "declarations": declared is not None, "touchpoints": touchpoints,
+    return {"files": files, "not_screened": not_screened, "declarations": declared is not None, "touchpoints": touchpoints,
             "pinned_evidence": pinned, "requirements_in_changed_files": requirements, "flows": flows,
             "graph": project_graph is not None, "attention": attention}
 
@@ -419,9 +413,15 @@ def _touched_flows(added: dict, declared: m.RevalidationInput, project_graph: m.
     return touched
 
 
+def _not_screened(report: dict) -> list[str]:
+    """What a reader must know was not read; nothing when every changed file was."""
+    return [f"{report['not_screened']} changed file(s) with added lines were not screened: dependency, build, hidden "
+            "(dot-folder) or generated files, or a file type the screen does not read."] if report["not_screened"] else []
+
+
 def format_markdown(report: dict) -> str:
     lines = [MARKER, "### EU Compliance Guard: legal touchpoints in this diff", ""]
-    if not report["touchpoints"] and not report["pinned_evidence"] and not report["requirements_in_changed_files"]:
+    if not any(report[key] for key in ("touchpoints", "pinned_evidence", "requirements_in_changed_files", "flows")):
         lines.append(f"No legal touchpoints matched in {report['files']} changed file(s). "
                      "A keyword check, not a clean bill: review data flows the words miss.")
     if report["touchpoints"]:
@@ -440,12 +440,13 @@ def format_markdown(report: dict) -> str:
     if report["requirements_in_changed_files"]:
         lines += ["", "**Requirements declared in a changed file** (re-read their statements):"]
         lines += [f"- {item['requirement']} (`{_code(item['path'])}`)" for item in report["requirements_in_changed_files"]]
-    if report.get("flows"):
+    if report["flows"]:
         lines += ["", "**Data flows changed by this diff** (possible paths from static parsing; re-check the facts on them):"]
         lines += [f"- `{_code(item['flow'])}`: " + (f"facts on it: {', '.join(item['facts'])}" if item["facts"]
                   else "no fact covers this flow") for item in report["flows"]]
     if not report["declarations"]:
         lines += ["", "No `.eu-compliance-guard/declarations.json` found, so nothing is compared with declarations."]
+    lines += [line for note in _not_screened(report) for line in ("", note)]
     lines += ["", f"{report['attention']} item(s) need attention. Candidate families are screening hints, "
               "not a legal conclusion or a compliance verdict."]
     return "\n".join(lines)
@@ -464,10 +465,11 @@ def format_text(report: dict) -> str:
         lines.append(f"- pinned evidence in changed {item['path']}: ground {', '.join(item['facts']) or item['evidence']} again")
     for item in report["requirements_in_changed_files"]:
         lines.append(f"- requirement {item['requirement']} is declared in changed {item['path']}")
-    for item in report.get("flows", []):
+    for item in report["flows"]:
         lines.append(f"- data flow changed: {item['flow']}; "
                      + (f"re-check {', '.join(item['facts'])}" if item["facts"] else "no fact covers it"))
     if not report["declarations"]:
         lines.append("No declarations file found, so nothing is compared with declarations.")
+    lines += _not_screened(report)
     lines.append("Keyword screening only; not a compliance verdict.")
     return "\n".join(lines)

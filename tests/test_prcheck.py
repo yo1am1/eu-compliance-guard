@@ -66,6 +66,21 @@ class PRCheckTests(unittest.TestCase):
         self.assertEqual(touched, {"app/news.py", "app/old.py", "node_modules/lib/index.js", "gone.py"})
         self.assertEqual(files, 4)
 
+    def test_changed_files_the_screen_does_not_read_are_counted(self):
+        diff = "".join(f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+consent = cookie\n"
+                       for path in (".github/workflows/ci.yml", "web/lib.min.js", "app/view.py"))
+        report = p.pr_check(diff)
+        self.assertEqual([item["examples"] for item in report["touchpoints"]], [["app/view.py:1  consent = cookie"]] * 2)
+        self.assertEqual(report["not_screened"], 2)
+        for text in (p.format_text(report), p.format_markdown(report)):
+            self.assertIn("2 changed file(s) with added lines were not screened", text)
+        self.assertNotIn("not screened", p.format_text(p.pr_check("")))
+
+    def test_control_characters_in_a_diff_never_reach_the_terminal(self):
+        text = p.format_text(p.pr_check("--- /dev/null\n+++ \"b/a\\033[2J.py\"\n@@ -0,0 +1 @@\n+consent \x1b]0;title\x07\n"))
+        self.assertIn("a [2J.py:1", text)
+        self.assertTrue(all(char == "\n" or char.isprintable() for char in text), text)
+
     def test_touchpoints_without_declarations(self):
         report = p.pr_check(DIFF)
         concepts = {item["concept"]: item for item in report["touchpoints"]}

@@ -216,6 +216,49 @@ class GroundingTests(unittest.TestCase):
         self.assertEqual(set(index.digests), set(CODE))
         self.assertEqual(index.digests["app/web.py"], m.content_digest((self.project / "app/web.py").read_bytes()))
 
+    def test_a_project_is_read_once_per_ground(self):
+        with mock.patch.object(g, "read_project", wraps=g.read_project) as read:
+            g.ground(self.declarations)
+        self.assertEqual(read.call_count, 1)
+
+    def test_only_files_the_project_wrote_are_read(self):
+        for path in ("app/main.py", "Dockerfile", ".env.example", "web/page.TSX", "web/store.mts", "package.json", "docs/a.md"):
+            self.assertTrue(g.is_project_file(path), path)
+        for path in ("node_modules/a/index.js", "api/venv/a.py", ".github/workflows/ci.yml", "web/.next/a.js", "static/jquery.min.js",
+                     "package-lock.json", "web/pnpm-lock.yaml", "logo.png", "Makefile.bak"):
+            self.assertFalse(g.is_project_file(path), path)
+            (self.project / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.project / path).write_text("set_cookie()")
+        self.assertEqual(set(g.build_index(self.project).digests), set(CODE))
+
+    def test_a_project_over_the_limit_keeps_its_code_and_says_so(self):
+        for path in ("CHANGELOG.md", "app/aaa_test.go", "app/tests/a.py", "tests.py", "web/a.spec.ts"):
+            (self.project / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.project / path).write_text("set_cookie()\n")
+        self.assertNotIn("reading limits", g.format_ground(g.ground(self.declarations)))
+        with mock.patch.object(g, "MAX_FILES", 4):
+            index = g.build_index(self.project)
+            report = g.ground(self.declarations)
+            text = g.format_ground(report)
+        self.assertEqual(set(index.digests), {*CODE, "CHANGELOG.md"})
+        self.assertEqual((index.skipped, report["full"]), (4, True))
+        self.assertIn("over the reading limits (4 files, 32 MB), so part of it was not searched", text)
+
+    def test_odd_names_and_bytes_are_counted_or_cleaned_never_a_crash(self):
+        undecodable = 1
+        try:
+            with open(os.fsencode(self.project) + b"/bad\xff.py", "w") as handle:
+                handle.write("set_cookie()\n")
+        except OSError:  # macOS refuses such a name
+            undecodable = 0
+        (self.project / "two\nlines.py").write_text("set_cookie()\n")
+        (self.project / "bom.py").write_bytes(b"\xef\xbb\xbfdef visit():\n    set_cookie('\x1b[2Janalytics')\n")
+        files, skipped = g.read_project(self.project, frozenset())
+        self.assertEqual(({path for path, _, _ in files}, skipped), ({*CODE, "bom.py"}, 1 + undecodable))
+        text = g.format_ground(g.ground(self.declarations))
+        self.assertIn("[2Janalytics", text)
+        self.assertNotIn("\x1b", text)
+
     def test_ground_ranks_code_evidence_and_refuses_organisational_facts(self):
         report = g.ground(self.declarations)
         facts = {item["fact"]: item for item in report["facts"]}

@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import stat
+import unicodedata
 
 from . import files, models as m, revalidation as r
 from .errors import CodedError
@@ -25,12 +26,47 @@ from .errors import CodedError
 MAX_FILES = 2000
 MAX_FILE_BYTES = 1024 * 1024
 MAX_TOTAL_BYTES = 32 * 1024 * 1024
-SKIP_DIRS = {".git", ".hg", ".svn", ".eu-compliance-guard", "node_modules", ".venv", "venv", "env", "__pycache__",
-             "dist", "build", "target", ".next", ".nuxt", ".tox", ".mypy_cache", ".pytest_cache", "vendor", "coverage"}
-TEXT_SUFFIXES = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rb", ".java", ".kt", ".php", ".cs", ".rs",
-                 ".swift", ".scala", ".html", ".htm", ".vue", ".svelte", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
-                 ".md", ".txt", ".sql", ".tf", ".sh", ".graphql", ".proto", ".xml", ".properties", ".env.example"}
+# Dependency and build folders. Hidden (dot) folders are never read either: .git, .venv, this tool's own.
+SKIP_DIRS = {"node_modules", "venv", "env", "__pycache__", "dist", "build", "target", "vendor", "coverage"}
+TEXT_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rb", ".java", ".kt", ".php", ".cs", ".rs",
+                 ".swift", ".scala", ".dart", ".ex", ".exs", ".kts", ".mts", ".cts", ".astro", ".prisma", ".erb", ".ejs",
+                 ".hbs", ".twig", ".j2", ".jinja", ".html", ".htm", ".vue", ".svelte", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
+                 ".md", ".txt", ".sql", ".tf", ".sh", ".graphql", ".proto", ".xml", ".properties", ".env.example")
 TEXT_NAMES = {"Dockerfile", "Procfile", "Makefile"}
+# Written by a tool, not by the project: a minified library or a lockfile holds every word of the
+# lexicon on a few long lines and says nothing about what the project itself does.
+GENERATED = (".min.js", ".min.mjs", ".min.css", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml")
+TEST_DIRS = {"tests", "test", "testing", "benches", "__tests__", "e2e", "cypress"}
+TEST_NAMES = {"conftest.py", "tests.py", "test.py", "tests.rs"}
+
+
+def _project_folder(name: str) -> bool:
+    return name not in SKIP_DIRS and not name.startswith(".")
+
+
+def _project_text(name: str) -> bool:
+    lower = name.lower()
+    return (name in TEXT_NAMES or lower.endswith(TEXT_SUFFIXES)) and not lower.endswith(GENERATED)
+
+
+def is_project_file(path: str) -> bool:
+    """Whether ground, graph and pr-check read this path: a text file the project wrote, outside
+    dependency, build and hidden (dot) folders."""
+    *folders, name = path.split("/")
+    return all(map(_project_folder, folders)) and _project_text(name)
+
+
+def is_test_file(path: str) -> bool:
+    """Test code by its folder (tests, __tests__, benches …) or its name (test_*.py, *_test.go,
+    *.spec.ts, tests.py …). Its data is fixtures, not processing."""
+    *folders, name = path.split("/")
+    return (any(part in TEST_DIRS for part in folders) or name in TEST_NAMES or name.startswith("test_")
+            or ".test." in name or ".spec." in name or name.rpartition(".")[0].endswith(("_test", "_spec")))
+
+
+def _rank(path: str) -> int:
+    """What a reader should see first: the project's code and settings, then its prose, then its tests."""
+    return 2 if is_test_file(path) else 1 if path.endswith((".md", ".txt")) else 0
 
 # Concept -> terms that suggest it in code. Observable concepts describe technical behaviour.
 CONCEPTS = {
@@ -164,6 +200,7 @@ class Index:
     digests: dict[str, str] = field(default_factory=dict)
     document_frequency: Counter = field(default_factory=Counter)
     skipped: int = 0  # unreadable, unexaminable, binary or over-limit files, and folders that could not be listed
+    full: bool = False  # a reading limit was reached, so part of the project is not here
     _postings: dict[str, list[int]] | None = field(default=None, repr=False, compare=False)
     _lengths: list[int] | None = field(default=None, repr=False, compare=False)
 
@@ -190,65 +227,76 @@ class Index:
         return self._lengths[position]
 
 
-def _is_text(path: Path) -> bool:
-    return path.name in TEXT_NAMES or "".join(path.suffixes[-2:]) in TEXT_SUFFIXES or path.suffix in TEXT_SUFFIXES
-
-
 def read_project(root: Path, exclude: frozenset[str] = frozenset()) -> tuple[list[tuple[str, bytes, str]], int]:
     """Text files below root as (relative path, bytes, text), sorted, plus a count of what was skipped.
 
     Never follows symlinks; bounded by file count, file size and total bytes; skips binary and
-    non-UTF-8 files and dependency folders. A folder or file that cannot be read is counted, never dropped.
+    non-UTF-8 files and what is not the project's own (`is_project_file`). A folder or file that
+    cannot be read is counted, never dropped. In a project over the limits, tests are left out first.
     """
-    files, skipped, total = [], 0, 0
+    found, skipped = [], 0
 
     def unreadable(_error: OSError) -> None:
         nonlocal skipped
         skipped += 1
 
     for directory, folders, names in os.walk(root, onerror=unreadable, followlinks=False):
-        folders[:] = sorted(name for name in folders if name not in SKIP_DIRS and not name.startswith(".")
+        folders[:] = sorted(name for name in folders if _project_folder(name)
                             and (Path(directory) / name).relative_to(root).as_posix() not in exclude)
         for name in sorted(names):
             path = Path(directory) / name
-            if not _is_text(path) or path.relative_to(root).as_posix() in exclude:
+            if not _project_text(name) or (relative := path.relative_to(root).as_posix()) in exclude:
                 continue
             try:
-                info = os.lstat(path)
+                regular = stat.S_ISREG(os.lstat(path).st_mode)
             except OSError:
                 skipped += 1  # listed but not examinable, e.g. in a folder without search permission
                 continue
-            if not stat.S_ISREG(info.st_mode):  # symlinks, devices and sockets are never read
+            if not regular:  # symlinks, devices and sockets are never read
                 continue
-            if len(files) >= MAX_FILES or total >= MAX_TOTAL_BYTES:
-                skipped += 1
+            if any(unicodedata.category(char) in ("Cc", "Cs") for char in relative):
+                skipped += 1  # a line break or undecodable byte in a name cannot be reported as path:line
                 continue
-            raw = _read_capped(path)
-            if raw is None or b"\0" in raw[:4096]:
-                skipped += 1
-                continue
-            try:
-                text = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                skipped += 1
-                continue
-            total += len(raw)
-            files.append((path.relative_to(root).as_posix(), raw, text))
-    return files, skipped
+            found.append((relative, path))
+    files, total = [], 0
+    for position in sorted(range(len(found)), key=lambda at: (_rank(found[at][0]), at)):
+        relative, path = found[position]
+        if len(files) >= MAX_FILES or total >= MAX_TOTAL_BYTES:
+            skipped += 1
+            continue
+        raw = _read_capped(path)
+        if raw is None or b"\0" in raw[:4096]:
+            skipped += 1
+            continue
+        try:
+            text = raw.decode("utf-8-sig")  # a byte order mark is not code
+        except UnicodeDecodeError:
+            skipped += 1
+            continue
+        total += len(raw)
+        files.append((position, relative, raw, text))
+    return [(relative, raw, text) for _, relative, raw, text in sorted(files, key=lambda item: item[0])], skipped
 
 
-def build_index(root: Path, exclude: frozenset[str] = frozenset()) -> Index:
-    """Read text files below root without following symlinks; bounded by file count and bytes."""
+def build_index(root: Path, exclude: frozenset[str] = frozenset(),
+                project: tuple[list[tuple[str, bytes, str]], int] | None = None) -> Index:
+    """Index the project's lines; `project` is what `read_project` returned, when already read."""
     index = Index(root=root)
-    files, index.skipped = read_project(root, exclude)
+    files, index.skipped = project or read_project(root, exclude)
+    index.full = index.skipped > 0 and (len(files) >= MAX_FILES or sum(len(raw) for _, raw, _ in files) >= MAX_TOTAL_BYTES)
     for relative, raw, text in files:
         index.digests[relative] = m.content_digest(raw)
         for number, content in enumerate(_lines(text), 1):
             terms = Counter(tokens(content))
             if terms:
-                index.lines.append(Line(relative, number, content.strip()[:200], terms))
+                index.lines.append(Line(relative, number, printable(content.strip()[:200]), terms))
                 index.document_frequency.update(set(terms))
     return index
+
+
+def printable(text: str) -> str:
+    """Project text on one safe line: a control character in it (ESC, a carriage return) becomes a space."""
+    return text if text.isprintable() else "".join(" " if unicodedata.category(char) == "Cc" else char for char in text)
 
 
 def base_forms(term: str) -> set[str]:
@@ -391,7 +439,8 @@ def ground(path: str | os.PathLike, top: int = 3) -> dict:
     changed or is missing (stale), and touchpoints no fact covers."""
     path = Path(path)
     declared, root = _declarations(path)
-    index = build_index(root, _own_files(path, root, declared))
+    project = read_project(root, _own_files(path, root, declared))
+    index = build_index(root, project=project)
     facts = {fact.id: fact for fact in m.scope_facts(declared.scope)}
     current = _current_evidence(path, declared)
     # Only the cited lines of unchanged files are accounted for: the rest of a cited file, and the
@@ -427,7 +476,7 @@ def ground(path: str | os.PathLike, top: int = 3) -> dict:
     # Data flows from the project graph: a candidate inside one carries its path, and a flow no
     # pinned evidence lies on is listed for review. Possible paths only; never a finding.
     from . import graph
-    flows = graph.flows(graph.build_graph(root, _own_files(path, root)))
+    flows = graph.flows(graph.build_graph(root, project=project))
     for flow in flows:
         flow["covered"] = graph.covers(flow, cited)
     for result in results:
@@ -436,13 +485,15 @@ def ground(path: str | os.PathLike, top: int = 3) -> dict:
             if through is not None:
                 candidate["path"] = [{"name": hop["name"], "location": hop["location"]} for hop in through["hops"]]
                 candidate["path_provenance"] = through["provenance"]
-    return {"root": str(root), "files": len(index.digests), "skipped": index.skipped, "facts": results,
-            "undeclared": undeclared,
-            "flows": [{key: value for key, value in flow.items()} for flow in flows]}
+    return {"root": str(root), "files": len(index.digests), "skipped": index.skipped, "full": index.full,
+            "facts": results, "undeclared": undeclared, "flows": flows}
 
 
 def format_ground(report: dict) -> str:
     lines = [f"indexed {report['files']} files under the files root ({report['skipped']} skipped)"]
+    if report["full"]:
+        lines.append(f"The project is over the reading limits ({MAX_FILES} files, {MAX_TOTAL_BYTES // 1024 ** 2} MB), so part "
+                     "of it was not searched: code is read first, then documents, then tests.")
     for fact in report["facts"]:
         stale = ", pinned evidence changed or missing" if fact["stale"] else ""
         lines.append(f"\nfact {fact['fact']} ({fact['basis']}{stale}): {fact['key']}")
