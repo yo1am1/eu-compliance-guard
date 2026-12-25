@@ -335,6 +335,39 @@ class SessionHookTests(unittest.TestCase):
         self.assertIn("could not be summarized", text)
         self.assertIn("CLI for this machine", text)
 
+    def test_hostile_declarations_and_bundles_do_not_silence_the_hook(self):
+        self.enable()
+        declarations = self.project / ".eu-compliance-guard/declarations.json"
+        declarations.write_text("[" * 200_000)  # json raises RecursionError, not ValueError
+        self.assertIn("none until the declarations name a project_id", self.hook())
+        declarations.unlink()
+        os.mkfifo(declarations)  # opening a pipe with no writer would block until the hook's timeout
+        self.assertIn("Declarations: missing", self.hook())
+        declarations.unlink()
+        declarations.write_text('{"project_id": "project-example"}')
+        run = self.state / "run-forged"
+        run.mkdir(parents=True)
+        (run / "complete.json").write_text("{}")
+        (run / "bundle.json").write_text("[" * 200_000)
+        self.assertIn("could not be summarized", self.hook())
+
+    def test_run_state_is_one_of_the_terminal_states(self):
+        from eu_compliance_guard.models import TERMINAL_RUN_STATES
+        listed = ", ".join(f'"{state}"' for state in ("completed", "partial", "cancelled", "interrupted"))
+        self.assertEqual(set(TERMINAL_RUN_STATES), {"completed", "partial", "cancelled", "interrupted"})
+        self.assertIn(f"RUN_STATES = ({listed})", HOOK.read_text())
+        self.enable()
+        (self.project / ".eu-compliance-guard/declarations.json").write_text('{"project_id": "project-example"}')
+        run = self.state / "run-forged"
+        run.mkdir(parents=True)
+        (run / "complete.json").write_text("{}")
+        for state in ("verified-compliant", ["partial"]):
+            (run / "bundle.json").write_text(json.dumps({"project_id": "project-example", "declarations": {"scope": {}},
+                                                         "run": {"id": "run-a", "state": state}}))
+            text = self.hook()
+            self.assertIn("state unrecorded", text)
+            self.assertNotIn("verified-compliant", text)
+
     def test_the_latest_run_is_the_last_completed_as_next_and_the_band_pick_it(self):
         self.enable()
         (self.project / ".eu-compliance-guard/declarations.json").write_text('{"project_id": "project-example"}')
