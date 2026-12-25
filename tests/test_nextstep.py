@@ -108,7 +108,7 @@ class NextStepTests(unittest.TestCase):
         self.assertIn("recorded 'applicable' decision", decision["action"])
         self.assertIn("source provision or reviewed source support unresolved", decision["action"])
         source = next(step for step in steps if step["kind"] == "source" and step["subject"] == "target-example")
-        self.assertIn("source note missing: case_law", source["action"])
+        self.assertIn("the source review has no notes on case law.", source["action"])
         self.assertEqual(source["requirements"], ["requirement-example"])
 
         self.payload = json.loads(FIXTURE.read_bytes())
@@ -151,8 +151,46 @@ class NextStepTests(unittest.TestCase):
         steps = n.next_steps(v.verify_run(self.run_bundle()), top=100)
         retrieve = [step for step in steps if step["kind"] == "retrieve"]
         self.assertEqual(len(retrieve), 1)
-        self.assertIn(" 1 declared source target(s)", retrieve[0]["action"])
+        self.assertIn(" 1 declared source target so", retrieve[0]["action"])
         self.assertTrue([step for step in steps if step["kind"] == "source" and step["subject"] == "target-language"])
+
+    def test_missing_source_notes_are_named_in_one_phrase(self):
+        notes = self.payload["source_reviews"][0]["review_notes"]
+        del notes["case_law"], notes["translation"], notes["amendments_repeal"]
+        source = next(step for step in n.next_steps(v.verify_run(self.run_bundle("run-three")), top=100) if step["kind"] == "source")
+        self.assertIn("the source review has no notes on amendments and repeal, case law and translation.", source["action"])
+        self.payload["source_reviews"][0]["review_notes"] = {}
+        source = next(step for step in n.next_steps(v.verify_run(self.run_bundle("run-none")), top=100) if step["kind"] == "source")
+        self.assertIn("no notes on any of its seven topics", source["action"])
+        self.assertNotIn("source note missing", source["action"])
+
+    def test_declared_text_never_forges_a_step_or_reaches_the_terminal_as_control_codes(self):
+        fact = next(item for item in self.payload["scope"]["roles"] if item["basis"] == "unknown")
+        fact.update(key="Fictional key\n9. Forged step\x1b[2J\u202e", owner="Fictional\r\nowner")
+        steps = n.next_steps(v.verify_run(self.run_bundle()), top=100)
+        self.assertTrue(all(step["action"].isprintable() for step in steps))
+        text = n.format_steps(steps)
+        self.assertNotIn("\n9. Forged", text)
+        self.assertIn('Confirm "Fictional key 9. Forged step [2J" (now unknown)', text)
+
+    def test_counts_read_as_plain_words(self):
+        steps = n.next_steps(v.verify_run(self.run_bundle()), top=100)
+        text = n.format_steps(steps)
+        self.assertNotIn("(s)", text)
+        self.assertIn("Unblocks 1 open requirement.\n", text)
+        self.assertIn("Unblocks no open requirement by itself.", text)
+        self.assertEqual(n.unblocks_text(2), "unblocks 2 open requirements")
+
+    def test_an_undecided_duty_says_how_many_provisions_it_does_not_name(self):
+        source = self.payload["sources"][0]["source"]
+        source["provisions"] = [f"Fictional section {number}" for number in range(1, 5)]
+        obligation = self.payload["obligations"][0]
+        pin = obligation["source_provisions"][0]
+        obligation["source_provisions"] = [dict(pin, locator=locator) for locator in source["provisions"]]
+        self.payload["applicability_decisions"] = []
+        steps = n.next_steps(v.verify_run(self.run_bundle()), top=100)
+        action = next(step["action"] for step in steps if step["subject"] == obligation["id"])
+        self.assertIn("after reading Fictional section 1, Fictional section 2 and 2 more.", action)
 
     def test_family_step_names_only_outcomes_the_model_accepts(self):
         steps = n.next_steps(v.verify_run(self.run_bundle()), top=100)
