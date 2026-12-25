@@ -143,6 +143,12 @@ class RetrievalWorkflowTests(unittest.TestCase):
         self.assertEqual(r.identifier_forms("FICTIONAL-REAL-1"), ["FICTIONAL-REAL-1"])
         self.assertEqual(r.identifier_forms("02002L0058-20091219"), ["02002L0058-20091219", "2002/58"])
 
+    def test_odd_identifiers_have_no_year_number_form_and_never_fail_a_run(self):
+        self.assertEqual(r.identifier_forms("32016R²²²²"), ["32016R²²²²"])
+        self.assertEqual(r.identifier_forms("32016R0000"), ["32016R0000"])
+        # More digits than int() converts.
+        self.assertEqual(r.identifier_forms("32016R" + "9" * 5000)[1], "2016/" + "9" * 5000)
+
     def test_a_candidate_selected_as_a_source_under_its_own_identifier_can_be_fetched_again(self):
         candidate = self.assemble([result()]).retrieved_sources[0]
         payload = real_target_payload()

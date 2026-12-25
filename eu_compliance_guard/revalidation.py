@@ -512,13 +512,14 @@ def identifier_forms(identifier: str) -> list[str]:
     written "2016/679" and the consolidated 02002L0058-20091219 "2002/58"."""
     forms = [identifier]
     celex = identifier.split("-", 1)[0]
-    if len(celex) >= 10 and celex[0] in "03" and celex[1:5].isdigit():
+    # Ascii first: str.isdigit() also accepts "²", which int() refuses.
+    if celex.isascii() and len(celex) >= 10 and celex[0] in "03" and celex[1:5].isdigit():
         kind_end = 5
         while kind_end < len(celex) and celex[kind_end].isalpha():
             kind_end += 1
         number = celex[kind_end:]
-        if kind_end > 5 and number.isdigit() and int(number):
-            forms.append(f"{celex[1:5]}/{int(number)}")
+        if kind_end > 5 and number.isdigit() and number.strip("0"):
+            forms.append(f"{celex[1:5]}/{number.lstrip('0')}")
     return forms
 
 
