@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from eu_compliance_guard import citations, mcp_server, models as m, revalidation as r, signing
 from eu_compliance_guard.__main__ import main
@@ -151,6 +152,32 @@ class SigningTests(Project):
         self.assertEqual(cli("sign", "--decision", "decision-example", "--input", self.input, "--key", self.key,
                              "--principal", "two words")[0], 2)
         self.assertFalse((self.root / "signatures").exists())
+
+    def test_hostile_signature_files_are_reported_and_cannot_paint_the_terminal(self):
+        self.assertEqual(self.sign()[0], 0)
+        folder = self.root / "signatures"
+        (folder / "\x1b[2Kdecision-x: signed by alice.json").write_text("{}")
+        (folder / "deep.json").write_text("[" * 200_000)
+        (folder / "surrogate.json").write_text('{"payload":{"decision":{"id":"surrogate"},"x":"\\ud800"},"principal":"p","signature":"s"}')
+        code, out = cli("verify", "--input", self.input, "--allowed-signers", self.allowed)
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("\x1b", out)
+        self.assertIn("- '\\x1b[2Kdecision-x: signed by alice': signature INVALID", out)
+        self.assertIn("- deep: signature INVALID", out)
+        self.assertIn("- surrogate: signature INVALID", out)
+        self.assertIn("- decision-example: signed by reviewer@example.invalid; decision, law and evidence unchanged", out)
+        self.assertEqual(signing.shown("Zoë@example.invalid"), "Zoë@example.invalid")
+        self.assertEqual(signing.shown("a\u202eb"), "'a\\u202eb'")
+        with self.assertRaises(signing.SigningError):
+            signing.check_principal("alice\x1b[2K")
+
+    def test_a_signature_that_could_not_be_checked_is_an_error_not_invalid(self):
+        self.assertEqual(self.sign()[0], 0)
+        for signers in (self.root / "missing", self.root):
+            code, out = cli("verify", "--input", self.input, "--allowed-signers", signers)
+            self.assertEqual((code, out), (2, ""))
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError("ssh-keygen")):
+            self.assertEqual(cli("verify", "--input", self.input, "--allowed-signers", self.allowed), (2, ""))
 
 
 class CitationTests(Project):
