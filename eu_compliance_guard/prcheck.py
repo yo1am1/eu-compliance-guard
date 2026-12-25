@@ -10,6 +10,7 @@ from __future__ import annotations
 from . import files, models as m
 from .errors import CodedError
 from .grounding import CONCEPTS, STRONG, concepts_in, is_project_file, printable, reading_rank, tokens
+from .notice import counted
 
 # Lets a workflow find and update its own comment, never another bot's.
 MARKER = "<!-- eu-compliance-guard-pr-check -->"
@@ -388,14 +389,14 @@ def _touched_flows(added: dict, declared: m.RevalidationInput, project_graph: m.
 
 def _not_screened(report: dict) -> list[str]:
     """What a reader must know was not read; nothing when every changed file was."""
-    return [f"{report['not_screened']} changed file(s) with added lines were not screened: dependency, build, hidden "
+    return [f"Not screened: {counted(report['not_screened'], 'changed file')} with added lines: dependency, build, hidden "
             "(dot-folder) or generated files, or a file type the screen does not read."] if report["not_screened"] else []
 
 
 def format_markdown(report: dict) -> str:
     lines = [MARKER, "### EU Compliance Guard: legal touchpoints in this diff", ""]
     if not any(report[key] for key in ("touchpoints", "pinned_evidence", "requirements_in_changed_files", "flows")):
-        lines.append(f"No legal touchpoints matched in {report['files']} changed file(s). "
+        lines.append(f"No legal touchpoints matched in {counted(report['files'], 'changed file')}. "
                      "A keyword check, not a clean bill: review data flows the words miss.")
     if report["touchpoints"]:
         lines += ["| Concept | Candidate families | Added lines | Mentioned in declarations |", "| --- | --- | --- | --- |"]
@@ -420,19 +421,19 @@ def format_markdown(report: dict) -> str:
     if not report["declarations"]:
         lines += ["", "No `.eu-compliance-guard/declarations.json` found, so nothing is compared with declarations."]
     lines += [line for note in _not_screened(report) for line in ("", note)]
-    lines += ["", f"{report['attention']} item(s) need attention. Candidate families are screening hints, "
+    lines += ["", f"{counted(report['attention'], 'item')} to look at. Candidate families are screening hints, "
               "not a legal conclusion or a compliance verdict."]
     return "\n".join(lines)
 
 
 def format_text(report: dict) -> str:
-    lines = [f"{report['files']} changed file(s); {report['attention']} item(s) need attention."]
+    lines = [f"{counted(report['files'], 'changed file')}; {counted(report['attention'], 'item')} to look at."]
     for item in report["touchpoints"]:
         if not report["declarations"]:
             state = "no declarations to compare"
         else:
             state = "mentioned in declarations" if item["declared"] else "not mentioned in declarations"
-        lines.append(f"- {item['label']} ({', '.join(item['families'])}): {item['count']} added line(s), {state}")
+        lines.append(f"- {item['label']} ({', '.join(item['families'])}): {counted(item['count'], 'added line')}, {state}")
         lines += [f"    {example}" for example in item["examples"][:3]]
     for item in report["pinned_evidence"]:
         lines.append(f"- pinned evidence in changed {item['path']}: ground {', '.join(item['facts']) or item['evidence']} again")

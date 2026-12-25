@@ -356,12 +356,33 @@ class GraphTests(unittest.TestCase):
     def test_test_code_starts_no_flow_and_is_listed_last(self):
         source = "def check(email):\n    openai.complete(email)\n"
         with tempfile.TemporaryDirectory() as folder:
-            for path in ("app/tests.py", "web/store_spec.py", "zebra.py"):
+            for path in ("app/tests.py", "web/store_test.py", "zebra.py"):
                 (Path(folder) / path).parent.mkdir(exist_ok=True)
                 (Path(folder) / path).write_text(source)
             graph = g.build_graph(Path(folder))
         self.assertEqual([flow["hops"][0]["location"] for flow in g.flows(graph)], ["zebra.py:1"])
         self.assertLess(g.format_graph(graph).index("zebra.py:1"), g.format_graph(graph).index("app/tests.py:1"))
+
+    def test_a_name_production_code_also_uses_does_not_make_a_file_test_code(self):
+        from eu_compliance_guard.grounding import is_test_file
+        for path in ("app/job_spec.py", "app/test.py", "api/openapi_spec.py", "services/e2e/encrypt.py"):
+            self.assertFalse(is_test_file(path), path)
+        for path in ("e2e/login.js", "tests/data.py", "spec/user_spec.rb", "app/tests.py", "web/a.spec.ts", "pkg/a_test.go"):
+            self.assertTrue(is_test_file(path), path)
+
+    def test_a_project_method_named_like_a_dict_method_stays_a_possible_call(self):
+        crm = "import requests\n\nclass Crm:\n    def update(self, email):\n        requests.post('u', json=email)\n\n\ncrm = Crm()\n"
+        calls = {"a.py": "from crm import Crm\n\ndef a(email):\n    client = Crm()\n    client.update(email)\n",
+                 "b.py": "from crm import crm\n\ndef b(email):\n    crm.update(email)\n",
+                 "c.py": "def c(email):\n    seen = {}\n    seen.update(email)\n"}
+        with tempfile.TemporaryDirectory() as folder:
+            for name, source in {"crm.py": crm, **calls}.items():
+                (Path(folder) / name).write_text(source)
+            graph = g.build_graph(Path(folder))
+        names = {node.id: node.name for node in graph.nodes}
+        reached = {names[edge.source]: edge.provenance for edge in graph.edges
+                   if edge.kind == "calls" and names[edge.target] == "Crm.update"}
+        self.assertEqual(reached, {"a": "ambiguous", "b": "ambiguous"})  # c updates a dict and knows no Crm
 
     def test_the_contract_rejects_dangling_or_unsorted_edges(self):
         graph = g.build_graph(self.root)

@@ -330,7 +330,25 @@ class _Names:
         owner = self.owned(path, qualifier)
         if owner and owner[1] in self.scopes[owner[0]].classes:
             return self.method(*owner, name), True  # `User.create()`
-        return None, qualifier.partition(".")[0] in scope.external or name in BUILTIN_METHODS
+        return None, qualifier.partition(".")[0] in scope.external or (
+            name in BUILTIN_METHODS and not self.offers(path, name))
+
+    def offers(self, path: str, name: str) -> bool:
+        """Whether a class the file defines, imports or imports an instance beside has this method: then
+        `client.get()` may be that method, not a dict's."""
+        scope = self.scopes[path]
+        if any(f"{owner}.{name}" in scope.definitions for owner in scope.classes):
+            return True
+        for local, (module, _) in scope.symbols.items():
+            found = self.symbol(path, local)
+            if found and found[1] in self.scopes[found[0]].classes:
+                if self.method(*found, name):
+                    return True
+            elif not found and (source := self.scopes.get(self.modules.get(module, ""))):
+                # Not a class or function there, so it may be an instance: `from crm import client`.
+                if any(f"{owner}.{name}" in source.definitions for owner in source.classes):
+                    return True
+        return False
 
 
 def _rust_graph(files) -> tuple[dict, set, int, int, list]:
@@ -543,6 +561,7 @@ def build_graph(root: Path, exclude: frozenset[str] = frozenset(),
         by_value = qualifier is not None and qualifier.partition(".")[0] not in scopes[path].modules
         candidates = [] if settled else (methods if by_value else by_name).get(name, [])
         targets, guessed = ([found], False) if found else _guess(candidates)
+        guessed = guessed or not found and name in BUILTIN_METHODS  # it may still be a dict's or a string's
         for target in targets:
             edges.add((caller, "calls", target, "ambiguous" if guessed else "extracted", line))
     rust_nodes, rust_edges, rust_parsed, rust_skipped, rust = _rust_graph(files)

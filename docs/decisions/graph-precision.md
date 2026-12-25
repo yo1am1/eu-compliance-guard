@@ -57,3 +57,29 @@ Hand judgement on small samples is an estimate, not a benchmark. Children's data
 recognised only from explicit identifiers (`parental`, `guardian`, `coppa`, `is_minor`,
 `age_verification`); code that names it otherwise is missed, and grounding still searches the
 full vocabulary. Every flow remains a possible path for a reviewer to read, never a finding.
+
+## Addendum, 2026-12-25: calls and concepts
+
+Flows reported on six open-source projects, read and never run:
+
+| Project | 2.6.1 | Now (of which ambiguous) |
+|---|---|---|
+| healthchecks | 167 | 47 (13) |
+| lemmy | 24 | 3 (0) |
+| microblog | 6 | 0 |
+| posthog-python | 119 | 64 (22) |
+| saleor | 53 | 15 (0) |
+| umami | 0 | 0 |
+
+Most removed flows were false: a string's `.join()` linked to an HTTP client's method of that name,
+or two weak words far apart in one function read as an AI call. Not every removed flow was checked by
+hand, so some real ones may be gone too. The rules now:
+
+- A function touches a concept only when one of its lines, or an outside package it uses, shows it.
+- Calls resolve through classes, base classes, imports and re-exports. A call that leaves the project
+  is not linked to a project function of the same name.
+- A method named like a string, list, dict or set method is linked only when the file uses a project
+  class that has it, and the link is ambiguous.
+- `child`, `health`, `tracking`, `minor` and `kid` have common technical meanings. They are dropped only
+  on a line that names no person or record of one, because a missed line about a child's data costs
+  more than a false hint.

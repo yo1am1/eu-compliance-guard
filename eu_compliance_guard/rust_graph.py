@@ -190,14 +190,17 @@ def _ahead(tokens, index: int, values: tuple[str, ...]) -> int:
 def _header_end(tokens, index: int) -> int:
     """The `{` or `;` that ends the item header read from index. One inside brackets (`[u8; 4]`,
     `Foo<{ N }>`) belongs to a type; at most MAX_HEADER tokens are searched."""
-    stop, depth = min(len(tokens), index + MAX_HEADER), 0
+    stop, opened = min(len(tokens), index + MAX_HEADER), []
     while index < stop:
         value = tokens[index][1]
-        if value in ("(", "[", "<"):
-            depth += 1
-        elif value in (")", "]", ">"):
-            depth -= 1
-        elif depth <= 0 and value in ("{", ";"):
+        if value in ("(", "[") or value == "<" and opened[-1:] in ([], ["<"]):  # `[u8; 1 << 3]` shifts, opens nothing
+            opened.append(value)
+        elif value in (")", "]"):
+            while opened and opened.pop() == "<":
+                pass
+        elif value == ">" and opened[-1:] == ["<"]:
+            opened.pop()
+        elif not opened and value in ("{", ";"):
             break
         index += 1
     return index

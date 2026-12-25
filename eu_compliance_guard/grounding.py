@@ -36,8 +36,8 @@ TEXT_NAMES = {"Dockerfile", "Procfile", "Makefile"}
 # Written by a tool, not by the project: a minified library or a lockfile holds every word of the
 # lexicon on a few long lines and says nothing about what the project itself does.
 GENERATED = (".min.js", ".min.mjs", ".min.css", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml")
-TEST_DIRS = {"tests", "test", "testing", "benches", "__tests__", "e2e", "cypress"}
-TEST_NAMES = {"conftest.py", "tests.py", "test.py", "tests.rs"}
+TEST_DIRS = {"tests", "test", "testing", "benches", "__tests__", "cypress"}
+TEST_NAMES = {"conftest.py", "tests.py", "tests.rs"}
 
 
 def _project_folder(name: str) -> bool:
@@ -58,10 +58,13 @@ def is_project_file(path: str) -> bool:
 
 def is_test_file(path: str) -> bool:
     """Test code by its folder (tests, __tests__, benches …) or its name (test_*.py, *_test.go,
-    *.spec.ts, tests.py …). Its data is fixtures, not processing."""
+    *.spec.ts, tests.py …). Its data is fixtures, not processing. Names production code also uses are
+    not enough: job_spec.py, or encrypt.py in a folder e2e (end-to-end encryption) that is not at the top."""
     *folders, name = path.split("/")
-    return (any(part in TEST_DIRS for part in folders) or name in TEST_NAMES or name.startswith("test_")
-            or ".test." in name or ".spec." in name or name.rpartition(".")[0].endswith(("_test", "_spec")))
+    stem, _, suffix = name.rpartition(".")
+    return (any(part in TEST_DIRS for part in folders) or folders[:1] == ["e2e"] or name in TEST_NAMES
+            or name.startswith("test_") or ".test." in name or ".spec." in name or stem.endswith("_test")
+            or suffix != "py" and stem.endswith("_spec"))
 
 
 def reading_rank(path: str) -> int:
@@ -104,15 +107,21 @@ STRONG = {"health", "medical", "diagnosis", "biometric", "pregnancy", "religion"
           "reqwest", "ureq", "axios", "httpx", "aiohttp", "urlopen", "boto3"}
 # Words that are health data only about a person: alone they are layout ("font-weight", "height").
 NEEDS_PERSON = {"weight", "height", "heart"}
-# Children of a tree, a process or a version number ("minor") far outnumber young people in code, so
-# these words count only beside one that is about a person.
-YOUNG = {"child", "children", "minor", "kid"}
-YOUNG_PERSON = {"age", "birth", "birthday", "dob", "parental", "parents", "guardian", "teen", "account", "accounts",
-                "profile", "consent", "privacy", "personal", "safety", "under", "years", "registration",
-                "signup", "school", "adult", "adults", "users"}
-# A term beside one of these words means something else: a health check, a parcel's tracking number.
+# Words that say a line is about a person or a record of one.
+PERSON = {"user", "users", "customer", "customers", "patient", "patients", "person", "member", "members", "account",
+          "accounts", "profile", "consent", "personal", "data", "record", "records", "form"}
+# Children of a tree or a process far outnumber young people in code, so these words count only
+# beside one that is about a person.
+YOUNG = {"child", "children"}
+YOUNG_PERSON = PERSON - {"data", "record", "records"} | {
+    "age", "birth", "birthday", "dob", "parental", "parents", "guardian", "teen", "minor", "kid", "underage", "name", "email",
+    "phone", "privacy", "safety", "under", "years", "registration", "signup", "school", "adult", "adults"}
+# A term beside one of these words, on a line about no person, means something else: a health check,
+# a parcel's tracking number, a version number's "minor", the "kid" that names a signing key.
 MEANS_ELSE = {"health": {"check", "checks", "healthcheck", "probe", "probes", "liveness", "readiness"},
-              "tracking": {"number", "numbers", "issue", "issues", "shipment", "parcel"}}
+              "tracking": {"number", "numbers", "issue", "issues", "shipment", "parcel"},
+              "minor": {"major", "patch", "version", "versions", "semver", "release", "revision"},
+              "kid": {"jwt", "jwk", "jwks", "key", "keys", "token", "header", "headers", "span"}}
 # Names that splitting would take apart: `localStorage` is also kept whole, as "localstorage".
 WHOLE_NAMES = {"localstorage", "sessionstorage", "sendbeacon", "openai", "a11y", "boto3", "s3"}
 CONCEPT_TERMS = frozenset(term for _, terms in CONCEPTS.values() for term in terms)
@@ -373,7 +382,9 @@ def term_concepts(terms: set[str]) -> list[str]:
     """`concepts_in` for text already split into terms, so a caller can tokenize a file once."""
     if terms.isdisjoint(CONCEPT_TERMS):
         return []
-    telling = terms - NEEDS_PERSON - {term for term, others in MEANS_ELSE.items() if term in terms and terms & others}
+    telling = terms - NEEDS_PERSON
+    if terms.isdisjoint(PERSON):
+        telling -= {term for term, others in MEANS_ELSE.items() if terms & others}
     if not terms & YOUNG_PERSON:
         telling -= YOUNG
     found = {key for key, (_, vocabulary) in CONCEPTS.items()

@@ -73,7 +73,7 @@ class PRCheckTests(unittest.TestCase):
         self.assertEqual([item["examples"] for item in report["touchpoints"]], [["app/view.py:1  consent = cookie"]] * 2)
         self.assertEqual(report["not_screened"], 2)
         for text in (p.format_text(report), p.format_markdown(report)):
-            self.assertIn("2 changed file(s) with added lines were not screened", text)
+            self.assertIn("Not screened: 2 changed files with added lines", text)
         self.assertNotIn("not screened", p.format_text(p.pr_check("")))
 
     def test_examples_show_code_before_documents_and_tests(self):
@@ -121,10 +121,17 @@ class PRCheckTests(unittest.TestCase):
 
     def test_a_word_with_a_common_technical_meaning_needs_a_person_beside_it(self):
         for line in ("{children}", "Children.map(children, child => child)", "major, minor = version", "child.kill()",
+                     "minor = version[1]", 'kid = jwt.header["kid"]',
                      "def health_check(): pass", "livenessProbe: /health", 'tracking_number = "1Z"', "Closes the tracking issue"):
             self.assertEqual(p.concepts_in(line), [], line)
         for line, concept in (("Children under 16 need parental consent", "children"), ("child_account = True", "children"),
                               ("minor users cannot buy", "children"), ("health_data = row", "special_category"),
+                              ("if user.is_minor:", "children"), ("if is_minor(row):", "children"), ("allow_child(user)", "children"),
+                              ("if customer.is_child:", "children"), ('child_email = form["email"]', "children"),
+                              ("underage child", "children"), ("check(user.health_data)", "special_category"),
+                              ("if check_consent(health_record):", "special_category"),
+                              ('health_status = form["health"]; checks.append(1)', "special_category"),
+                              ("# check the health of the patient", "special_category"),
                               ("start tracking visitors", "tracking")):
             self.assertIn(concept, p.concepts_in(line), line)
 

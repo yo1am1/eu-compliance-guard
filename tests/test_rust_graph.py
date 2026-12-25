@@ -22,6 +22,10 @@ class TokenizerTests(unittest.TestCase):
         result = r.read_file("src/lib.rs", source)
         self.assertEqual([(item["qualname"], item["line"], item["end_line"]) for item in result["items"]], [("real", 2, 2)])
 
+    def test_a_shift_in_an_array_length_does_not_hide_the_next_function(self):
+        source = "#[cfg(test)] fn t() -> [u8; 1 << 3] { }\nfn a(x: Vec<[u8; 4 >> 1]>) -> Foo<{ N }> { }\nfn b() {}\n"
+        self.assertEqual([item["qualname"] for item in r.read_file("src/lib.rs", source)["items"]], ["a", "b"])
+
     def test_items_uses_and_calls(self):
         source = ("use crate::db::{save_user, models::User as U, self};\nuse reqwest::Client;\n"
                   "impl<T> Store for Cache<T> where T: Clone { fn put(&self) { save_user(); Self::evict(); } }\n"
