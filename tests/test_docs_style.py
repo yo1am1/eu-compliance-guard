@@ -4,7 +4,8 @@ import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = [ROOT / "README.md", ROOT / "CONTRIBUTING.md", ROOT / "SECURITY.md", *sorted((ROOT / "docs").glob("*.md"))]
+PAGES = [ROOT / "README.md", ROOT / "CONTRIBUTING.md", ROOT / "SECURITY.md", ROOT / "CODE_OF_CONDUCT.md",
+         *sorted((ROOT / "docs").rglob("*.md"))]
 
 
 def links(text: str) -> list[tuple[bool, str]]:
@@ -25,15 +26,27 @@ def links(text: str) -> list[tuple[bool, str]]:
     return found
 
 
+def anchors(text: str) -> set[str]:
+    """The fragment GitHub gives each heading: lower case, punctuation dropped, spaces as hyphens."""
+    found, fenced = set(), False
+    for line in text.splitlines():
+        fenced ^= line.startswith("```")
+        if line.startswith("#") and not fenced:
+            title = line.lstrip("#").strip().lower()
+            found.add("".join(c for c in title if c.isalnum() or c in " -_").replace(" ", "-"))
+    return found
+
+
 class DocsStyleTests(unittest.TestCase):
     def test_every_local_link_and_image_exists(self):
         missing = []
         for page in PAGES:
             for _, target in links(page.read_text(encoding="utf-8")):
-                path = target.split("#")[0]
-                if not path or "://" in target or target.startswith("mailto:"):
+                path, _, anchor = target.partition("#")
+                if "://" in target or target.startswith("mailto:"):
                     continue
-                if not (page.parent / path).exists():
+                file = page.parent / path if path else page
+                if not file.exists() or anchor and anchor not in anchors(file.read_text(encoding="utf-8")):
                     missing.append(f"{page.relative_to(ROOT)} -> {target}")
         self.assertEqual(missing, [])
 
