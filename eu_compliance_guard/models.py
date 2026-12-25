@@ -1068,24 +1068,23 @@ class _BundleCheck:
     def coverage(self) -> None:
         """Every requirement and obligation has exactly one effective record."""
         bundle, declared = self.bundle, self.declared
-        obligations = {item.id: item for item in declared.obligations}
-        requirements = {item.id: item for item in declared.requirements}
-        reviews = {item.id: item for item in declared.evidence_reviews}
-        decisions = _unique_records(bundle.effective_applicability_decisions)
-        by_obligation = _unique_records(bundle.effective_applicability_decisions, lambda item: item.obligation.id)
-        dispositions = _unique_records(bundle.obligation_dispositions)
-        by_disposition = _unique_records(bundle.obligation_dispositions, lambda item: item.obligation_id)
-        assessments = _unique_records(bundle.requirement_assessments, lambda item: item.requirement.id)
-        if set(by_obligation) != set(obligations) or set(by_disposition) != set(obligations) or set(assessments) != set(requirements):
+        self.obligations = {item.id: item for item in declared.obligations}
+        self.requirements = {item.id: item for item in declared.requirements}
+        self.reviews = {item.id: item for item in declared.evidence_reviews}
+        self.decisions = _unique_records(bundle.effective_applicability_decisions)
+        self.dispositions = _unique_records(bundle.obligation_dispositions)
+        decided = _unique_records(bundle.effective_applicability_decisions, lambda item: item.obligation.id)
+        disposed = _unique_records(bundle.obligation_dispositions, lambda item: item.obligation_id)
+        assessed = _unique_records(bundle.requirement_assessments, lambda item: item.requirement.id)
+        if set(decided) != set(self.obligations) or set(disposed) != set(self.obligations) or set(assessed) != set(self.requirements):
             raise ValueError("bundle must cover every requirement and obligation")
-        source_by_id = {item.source.id: item.source for item in declared.sources}
-        facts = {item.id: item for item in scope_facts(declared.scope)}
-        observed_files = {item.path: item.digest for item in bundle.manifest.source_files}
-        selected_sources = {item.source.id: item for item in declared.sources}
-        selected_evidence = {item.evidence.id: item for item in declared.evidence}
-        targets = {item.id: item for item in declared.source_targets}
-        source_reviews = {(item.source_id, item.assessment_date): item for item in declared.source_reviews}
-        self.obligations, self.requirements, self.reviews, self.decisions, self.by_obligation, self.dispositions, self.by_disposition, self.assessments, self.source_by_id, self.facts, self.observed_files, self.selected_sources, self.selected_evidence, self.targets, self.source_reviews = obligations, requirements, reviews, decisions, by_obligation, dispositions, by_disposition, assessments, source_by_id, facts, observed_files, selected_sources, selected_evidence, targets, source_reviews
+        self.source_by_id = {item.source.id: item.source for item in declared.sources}
+        self.facts = {item.id: item for item in scope_facts(declared.scope)}
+        self.observed_files = {item.path: item.digest for item in bundle.manifest.source_files}
+        self.selected_sources = {item.source.id: item for item in declared.sources}
+        self.selected_evidence = {item.evidence.id: item for item in declared.evidence}
+        self.targets = {item.id: item for item in declared.source_targets}
+        self.source_reviews = {(item.source_id, item.assessment_date): item for item in declared.source_reviews}
 
     def retrieval(self) -> None:
         """Each retrieval attempt matches its target, and each retrieved candidate has exactly one attempt."""
@@ -1125,11 +1124,10 @@ class _BundleCheck:
         if referenced != set(retrieved):
             raise ValueError("every retrieved candidate needs exactly one attempt")
         # Retrieved bytes per target; a declared source is withdrawn when the host served other bytes than its own.
-        fetched_digests = {item.source_target_id: item.retrieval.digest for item in attempts.values() if item.retrieved_source}
+        self.fetched_digests = {item.source_target_id: item.retrieval.digest for item in attempts.values() if item.retrieved_source}
         # Bytes an official host served in this run as admitted text in the target's language.
         self.confirmed_digests = {item.source_target_id: item.retrieval.digest for item in attempts.values()
                                   if item.state == "retrieved" and item.retrieval.admission == "accepted"}
-        self.fetched_digests = fetched_digests
 
     def accountable(self, record) -> bool:
         """Accountable, and not dated after the run that relied on it."""
