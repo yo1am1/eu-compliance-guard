@@ -477,6 +477,13 @@ class AuthoringTests(unittest.TestCase):
             with self.subTest(command=command, path="dangling.json"):
                 self.assertIn("unsafe-path", self.cli(command, "--input", str(self.root / "dangling.json"))[2])
 
+    def test_deeply_nested_declarations_are_invalid_input_not_an_unknown_failure(self):
+        path = self.root / "deep.json"
+        path.write_text("[" * 200_000)
+        with self.assertRaises(a.r.RevalidationError) as raised:
+            a.project_id(path)
+        self.assertEqual(raised.exception.code, "invalid-input")
+
     def test_a_relative_xdg_state_home_is_ignored_so_the_state_dir_never_depends_on_the_cwd(self):
         import os
         from unittest.mock import patch as env_patch

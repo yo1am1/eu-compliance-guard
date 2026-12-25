@@ -115,7 +115,7 @@ def project_id(path: str | os.PathLike) -> str:
         raise r.RevalidationError("io-failed" if observed.availability == "missing" else "unsafe-path")
     try:
         value = json.loads(observed.content).get("project_id")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         raise r.RevalidationError("invalid-input") from None
     if not isinstance(value, str) or not ID.fullmatch(value):
         raise r.RevalidationError("invalid-input")
