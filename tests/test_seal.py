@@ -127,6 +127,68 @@ class SealTests(unittest.TestCase):
             seal.seal(other, self.state / "run-1")
         self.assertEqual(raised.exception.code, "wrong-project")
 
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Fictional", "-c", "user.email=f@example.invalid",
+                        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args], check=True, capture_output=True)
+
+    def sealed(self, count: int):
+        for number in range(1, count + 1):
+            self.assertEqual(cli("seal", "--input", self.input, "--run", self.run_named(f"run-{number}"))[0], 0)
+
+    @unittest.skipUnless(shutil.which("git"), "git is required")
+    def test_a_log_cut_short_after_it_was_committed_is_detected(self):
+        self.sealed(2)
+        lines = self.log.read_text().splitlines(keepends=True)
+        self.log.write_text(lines[0])
+        code, out = cli("seal", "--check", "--input", self.input)
+        self.assertEqual(code, 0)  # without a commit nothing shows the loss, and the output says so
+        self.assertIn("Not compared with Git", out)
+        self.log.write_text("".join(lines))
+        self.git("init", "-q")
+        self.git("add", "runs.log")
+        self.git("commit", "-qm", "log")
+        code, out = cli("seal", "--check", "--input", self.input)
+        self.assertEqual(code, 0, out)
+        self.assertIn("all 2 committed entries are still here.", out)
+        run = self.run_named("run-3")
+        for kept, state in (("", "cut short"), (lines[0], "cut short"), (lines[1], "changed")):
+            self.log.write_text(kept)
+            report = seal.check(self.input, self.state)
+            self.assertEqual((report["git"], report["ok"]), ({"state": state, "entries": 2}, False))
+            self.assertEqual(cli("seal", "--check", "--input", self.input)[0], 1)
+            # Sealing on top would bury the loss under a new entry.
+            self.assertEqual(cli("seal", "--input", self.input, "--run", run)[0], 2)
+            self.assertEqual(self.log.read_text(), kept)
+        self.log.unlink()
+        self.assertIn("LOG CUT SHORT: the last Git commit holds 2 entries, this log 0.",
+                      cli("seal", "--check", "--input", self.input)[1])
+        self.log.write_text("".join(lines))
+        self.assertEqual(cli("seal", "--input", self.input, "--run", run)[0], 0)
+        code, out = cli("seal", "--check", "--input", self.input)
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 newer not committed yet", out)
+
+    def test_a_log_is_checked_without_git(self):
+        self.sealed(1)
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError("git")):
+            report = seal.check(self.input, self.state)
+        self.assertEqual((report["git"], report["ok"]), ({"state": "not compared", "entries": None}, True))
+
+    def test_an_entry_of_another_project_fails_the_check(self):
+        self.sealed(1)
+        self.log.write_text(self.log.read_text().replace("project-example", "project-other"))
+        code, out = cli("seal", "--check", "--input", self.input)
+        self.assertEqual(code, 1)
+        self.assertIn("entry of ANOTHER PROJECT", out)
+
+    def test_a_run_replaced_under_a_new_id_is_named_as_missing_and_unsealed(self):
+        self.sealed(1)
+        shutil.rmtree(self.state / "run-1")
+        self.run_named("run-2")
+        code, out = cli("seal", "--check", "--input", self.input)
+        self.assertEqual(code, 0)  # not provable: a fresh machine and an unsealed run look the same
+        self.assertIn("If one of these replaces a sealed run that is not on this machine, this check cannot tell", out)
+
     @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen is required")
     def test_a_signed_entry_verifies_only_for_its_signer(self):
         key = self.root / "key"
