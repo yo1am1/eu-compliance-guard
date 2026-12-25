@@ -87,6 +87,7 @@ class ExportTests(unittest.TestCase):
         empty = exports.dpia(m.parse_record(m.RevalidationInput, json.dumps(data).encode()))
         self.assertTrue(empty["note"].startswith("No processing activity is declared"))
         markdown = exports.to_markdown(empty)
+        self.assertNotIn("no word matched", markdown)
         self.assertLess(markdown.index("No processing activity"), markdown.index("| Criterion"))
         scale = next(line for line in exports.to_markdown(exports.dpia(self.declared)).splitlines() if line.startswith("| Data processed"))
         self.assertIn("| not searched for |", scale)

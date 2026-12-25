@@ -126,7 +126,7 @@ def dpia(declared: m.RevalidationInput) -> dict:
     suggested = sum(1 for item in criteria if item["kind"] == "guidance" and item["signals"])
     return {"kind": "dpia", "title": "DPIA screening inputs (GDPR Article 35)", "status": DRAFT,
             "project_id": declared.project_id, "assessment_date": declared.scope.assessment_date,
-            "criteria": criteria, "guidance_criteria_with_signals": suggested,
+            "activities_searched": len(declared.scope.activities), "criteria": criteria, "guidance_criteria_with_signals": suggested,
             "note": (("" if declared.scope.activities else "No processing activity is declared, so nothing was searched for "
                       "signals. ") +
                      "Under WP248 rev.01, processing meeting two or more criteria will in most cases need a DPIA. "
@@ -152,7 +152,8 @@ def to_markdown(export: dict) -> str:
             lines.append("- Security measures: not declared")
         lines += ["", "## Gaps", ""] + [f"- {gap}" for gap in export["gaps"]]
     else:
-        searchable = {identity for identity, _, _, _, words in CRITERIA if words}
+        # Without a declared activity nothing was searched, whatever the criterion's words are.
+        searchable = {identity for identity, _, _, _, words in CRITERIA if words and export["activities_searched"]}
         lines += [export["note"], "", "| Criterion | Source | Signals in the declarations | Answer |", "|---|---|---|---|"]
         for item in export["criteria"]:
             signals = "; ".join(f"{s['activity']}: {', '.join(s['words'])}" for s in item["signals"]) or (
