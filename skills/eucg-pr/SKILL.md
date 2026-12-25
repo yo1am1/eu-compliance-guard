@@ -4,7 +4,8 @@ description: >
   Screen a branch or pull request diff for EU legal touchpoints with the deterministic
   pr-check: concepts in added lines, candidate legal families, whether the declarations
   already cover each one, and code evidence pinned to changed files. Can draft the PR
-  comment or set up the GitHub Action. Use for /eucg-pr, "check this PR for compliance",
+  comment or set up the GitHub Action. A fast keyword screen; use eucg-review to read the
+  code behind a change. Use for /eucg-pr, "check this PR for compliance",
   "eucg pr check", "add the compliance check to CI".
 ---
 
@@ -12,7 +13,8 @@ Use the CLI command from the SessionStart context, written `<cli>` below.
 
 ## Screen
 
-1. Pick the diff: the user's target if given (a PR number, branch or range), else the
+1. Pick the diff: the user's target if given (a branch or range, or a PR number with
+   `gh pr diff <number>`), else the
    current branch against the default branch:
    `git diff --no-color origin/HEAD...HEAD`. If `origin/HEAD` is not set, use
    `origin/main` (or `origin/master`) instead. Add unstaged work only if the user asks.
@@ -28,7 +30,8 @@ Use the CLI command from the SessionStart context, written `<cli>` below.
 - Post a PR comment only when the user asks, with the markdown as the body.
 - To run this on every pull request, copy `examples/github/eu-compliance-guard-pr.yml`
   from the plugin folder (the path after `--project`, or in `PYTHONPATH`, in `<cli>`)
-  into `.github/workflows/` in the project, and show the file before writing. It keeps one comment updated and can fail the check with `--strict`.
+  into `.github/workflows/` in the project, and show the file before writing. It keeps one
+  comment updated and can fail the check with `--strict`.
 
 ## Limits
 

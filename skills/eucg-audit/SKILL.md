@@ -48,7 +48,7 @@ Use the CLI command from the SessionStart context, written `<cli>` below, or
   before `/data.htm` for the text on a date, and record it. Set `"synthetic": false` only for
   a real project.
 - Never fill reviewer, `reviewed_at`, applicability, source reviews or evidence
-  reviews yourself. They stay empty or unresolved until a named human supplies them.
+  reviews yourself. They stay empty or unresolved until a named human enters them.
   Evidence paths point to files the user selected; their bodies are not read into
   the report.
 - After every edit run `<cli> check`. It prints each problem with its JSON location
@@ -134,8 +134,8 @@ state="$(<cli> state-dir)"   # private 0700 run storage, keyed by the declared p
 Lead with what to do, not with the gap count. A first run has many open items, and a
 wall of them reads as failure.
 
-1. Run `<cli> next --run <run dir> --top 5`. Show the five steps in plain words, each
-   with how many open requirements it unblocks. Say that these five come first.
+1. Run `<cli> next --run <run dir> --top 5`. Show the steps in plain words, each with
+   how many open requirements it unblocks. Say that these come first.
 2. Then one line of context: `<N> open items in total; the rest are in the report
    (/eucg-gaps lists them all).` Do not list every gap unless the user asks.
 3. If reviewed evidence deficiencies exist (read `report.md`, "What needs attention

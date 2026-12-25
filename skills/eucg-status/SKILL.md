@@ -14,14 +14,15 @@ Show where the project's legal revalidation stands, in one short card.
 
 Use the CLI command from the SessionStart context, written `<cli>` below.
 
-- Find the newest run under
-  the directory printed by `<cli> state-dir` that has
-  `complete.json`. If there is none: `No run yet. Use /eucg-audit.`
+- Run `<cli> next --json --top 1`. Its `run` is the directory of the run completed last.
+  On `no-run`, say `No run yet. Use /eucg-audit.` and stop. On `unsafe-path`, say the run
+  storage could not be read safely, and stop; a run may exist.
 - From `bundle.json`, read: `run.id`, `run.ended_at`, `run.state`,
   `declarations.scope.assessment_date`, `requirement_assessments[].state`,
   `obligation_dispositions[].applicability`, `len(gaps)`, and
   `source_attempts[].state` with `retrieval.comparison`.
-- Count sources: `retrieved`, `retrieval_failed` (failed) and `translation_unverified` (unverified) from `source_attempts`; `same bytes` and `changed`
+- Count sources: `retrieved`, `retrieval_failed` (failed) and `translation_unverified`
+  (unverified) from `source_attempts`; `same_bytes` (same) and `different_bytes` (changed)
   from their `retrieval.comparison`; `offline only` is each declared source
   (`declarations.sources`) whose `target_id` has no attempt in this run.
 - Declarations changed since the run when `sha256sum .eu-compliance-guard/declarations.json` (`shasum -a 256` on macOS)
@@ -31,12 +32,13 @@ Use the CLI command from the SessionStart context, written `<cli>` below.
 ## Output
 
 ```
-EU Compliance Guard · run <id> · <ended_at>
-state <partial|completed> · assessment date <date> (<N> days old)
-requirements: <s> supported · <c> conflicting · <u> unresolved
-obligations: <a> applicable · <n> not applicable · <u> unresolved
-sources: <r> retrieved (<same> same bytes, <changed> changed) · <f> failed · <u> unverified · <o> offline only
-gaps: <N> · declarations changed since run: <yes|no>
+run           <id>, ended <ended_at>, processing state <state>
+assessed on   <date>, <N> days ago
+requirements  <s> supported, <c> conflicting, <u> unresolved
+obligations   <a> applicable, <n> not applicable, <u> unresolved
+sources       <r> retrieved (<same> same bytes, <changed> changed), <f> failed, <u> unverified, <o> offline only
+open gaps     <N>
+declarations  <unchanged since this run | changed since this run>
 ```
 
 Then run `<cli> score --run <run dir>` and show its meter lines as printed: review
@@ -44,7 +46,7 @@ progress, points out of 10 per meter, never a total. Do not add, average or rest
 them as a compliance score.
 
 If the user wants the full picture, offer the browser view:
-`<cli> view --run <run dir> --open` (or the band's Open report button).
+`<cli> view --run <run dir> --open` (or the panel's Report button).
 
-Close with one line: the most urgent next action from `next_actions`, then
+Close with one line: the step `next` ranked first, if any, then
 `Processing state is not a compliance verdict.`

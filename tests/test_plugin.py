@@ -119,6 +119,44 @@ class PluginLayoutTests(unittest.TestCase):
         # legislation.gov.uk's /data.xht is a fragment that content screening holds for review; /data.htm is admitted.
         self.assertNotIn("data.xht", (ROOT / "skills/eucg-audit/SKILL.md").read_text())
 
+    def test_commands_in_skills_exist_with_their_options(self):
+        import io
+        from contextlib import redirect_stdout
+        from eu_compliance_guard.__main__ import main
+
+        def usage(*command: str) -> str:
+            out = io.StringIO()
+            with redirect_stdout(out), self.assertRaises(SystemExit):
+                main([*command, "--help"])
+            return out.getvalue()
+
+        commands = usage().split("{", 1)[1].split("}", 1)[0].replace("\n", "").split(",")
+        checked = set()
+        for name in SKILLS:
+            # Odd parts of the text split at backquotes are its code spans and blocks.
+            for span in (ROOT / "skills" / name / "SKILL.md").read_text().split("`")[1::2]:
+                calls = span.split("<cli> ")[1:] or ([span] if name == "eucg-help" and span.split(" ")[0].strip() in commands else [])
+                for call in calls:
+                    words = "".join(" " if char in "[](),;|\n" else char for char in call).split()
+                    options = {word for word in words if word.startswith("--")}
+                    with self.subTest(skill=name, call=" ".join(call.split())):
+                        self.assertIn(words[0], commands)
+                        nested = words[:2] if words[0] == "pack" and "|" not in call else words[:1]
+                        text = usage(*nested)
+                        for option in options:
+                            self.assertIn(option, text)
+                        checked.add(words[0])
+        self.assertGreaterEqual(checked, {"revalidate", "check", "init", "ground", "next", "score", "view", "accept", "sign"})
+
+    def test_skills_leave_decisions_and_signatures_to_a_person(self):
+        texts = {name: " ".join((ROOT / "skills" / name / "SKILL.md").read_text().split()) for name in SKILLS}
+        self.assertIn("Never write or sign a decision for someone else", texts["eucg"])
+        self.assertIn("never write it for them", texts["eucg-next"])
+        for name, text in texts.items():
+            with self.subTest(skill=name):
+                self.assertNotIn("Record the decision", text)
+                self.assertNotIn("<cli> sign", text)
+
     def test_hook_config_runs_the_shipped_script(self):
         config = json.loads((ROOT / "hooks/hooks.json").read_text())
         [entry] = config["hooks"]["SessionStart"]
