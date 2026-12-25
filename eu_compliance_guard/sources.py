@@ -308,13 +308,13 @@ def fetch(request: TargetRequest, transport, *, limit: int, deadline: float,
                         raise RetrievalFailure("too-many-redirects")
                     if len(locations[0]) > MAX_URL_CHARS:
                         raise RetrievalFailure("unsafe-redirect")
-                    location = urljoin(url, locations[0])
-                    upgraded = urlsplit(location)
-                    if upgraded.scheme == "http" and upgraded.hostname == host and host in HTTPS_UPGRADE_HOSTS:
-                        location = "https" + location[len("http"):]
                     try:
+                        location = urljoin(url, locations[0])
+                        upgraded = urlsplit(location)
+                        if upgraded.scheme == "http" and upgraded.hostname == host and host in HTTPS_UPGRADE_HOSTS:
+                            location = "https" + location[len("http"):]
                         check_url(location, hosts)
-                    except RetrievalFailure:
+                    except (RetrievalFailure, ValueError):  # ValueError: a malformed destination such as "https://["
                         raise RetrievalFailure("unsafe-redirect") from None
                     if location in seen:
                         raise RetrievalFailure("redirect-loop")

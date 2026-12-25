@@ -151,7 +151,8 @@ class FetchTests(unittest.TestCase):
 
         cases = {
             "unsafe-redirect": [edpb, "http://eur-lex.europa.eu/x", "https://127.0.0.1/", "https://evil.example/",
-                                f"https://{HOST}:8443/", "//evil.example/x", f"https://u@{HOST}/", "/" + "a" * 4096],
+                                f"https://{HOST}:8443/", "//evil.example/x", f"https://u@{HOST}/", "/" + "a" * 4096,
+                                "https://[", "//["],
             "redirect-loop": [URL],
             "invalid-response": [None],
         }
