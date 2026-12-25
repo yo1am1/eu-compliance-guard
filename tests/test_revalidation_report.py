@@ -175,7 +175,7 @@ class RevalidationReportTests(unittest.TestCase):
 
     def test_a_list_item_never_starts_markup_of_its_own(self):
         starts = ["1. forged", "2) forged", "- forged", "+ forged", "* forged", "    code", "---", "===", "# forged", "> forged",
-                  "| a |", "[x](y)", "www.evil.invalid", "mailto:a@b.invalid", "a@1.invalid", "a@12345678901234567890.invalid"]
+                  "| a |", "[x](y)", "www.evil.invalid", "mailto:a@b.invalid", "a@1.invalid", "a@12345678901234567890.invalid", "//evil.invalid/a"]
         payload = bundle_payload()
         payload["declarations"]["scope"]["exclusions"] = starts
         text = render_report(m.RevalidationBundle.model_validate(payload))
@@ -187,7 +187,7 @@ class RevalidationReportTests(unittest.TestCase):
                 self.assertTrue(body.startswith("&#") or body[0].isdigit() and body[1:3] == "&#", body)
         for item in items[12:]:
             with self.subTest(item=item):
-                self.assertTrue("www&#46;" in item or "&#64;" in item, item)
+                self.assertTrue("www&#46;" in item or "&#64;" in item or "&#47;&#47;" in item, item)
         self.assertIn("mailto&#58;", items[13])
 
     def test_the_file_reads_as_plain_text_and_states_each_gap_once(self):

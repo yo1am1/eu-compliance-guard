@@ -21,6 +21,8 @@ def _inert(text: str, index: int, digits: int) -> bool:
         return True
     if index == 0 and char in " -+=" or index == digits and char in ".)":
         return False
+    if char == "/" and "/" in (text[max(0, index - 1):index], text[index + 1:index + 2]):
+        return ":" in text[max(0, index - 2):index]  # "//host" links by itself; after a colon, which is encoded, it does not
     if char in PLAIN or not char.isascii():
         return True
     if char == ".":  # "www." starts an automatic link
