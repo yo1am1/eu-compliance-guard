@@ -250,8 +250,8 @@ class NextStepTests(unittest.TestCase):
 
     def test_report_leads_with_next_steps(self):
         html = v.write_view(self.run_bundle()).read_text()
-        self.assertLess(html.index("<h2>Next best steps</h2>"), html.index("<h2>Questions for the project owner</h2>"))
-        self.assertIn('<ol class="next">', html)
+        self.assertLess(html.index("<h2>Next step</h2>"), html.index("<h2>Questions for the project owner</h2>"))
+        self.assertIn('<ol class="steps">', html)
 
 
 if __name__ == "__main__":
