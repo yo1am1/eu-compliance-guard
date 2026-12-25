@@ -143,6 +143,16 @@ class RetrievalWorkflowTests(unittest.TestCase):
         self.assertEqual(r.identifier_forms("FICTIONAL-REAL-1"), ["FICTIONAL-REAL-1"])
         self.assertEqual(r.identifier_forms("02002L0058-20091219"), ["02002L0058-20091219", "2002/58"])
 
+    def test_a_candidate_selected_as_a_source_under_its_own_identifier_can_be_fetched_again(self):
+        candidate = self.assemble([result()]).retrieved_sources[0]
+        payload = real_target_payload()
+        payload["sources"][-1]["source"]["id"] = candidate.id
+        self.input.write_text(json.dumps(payload))
+        again = self.assemble([result()])
+        self.assertNotEqual(again.retrieved_sources[0].id, candidate.id)
+        self.assertEqual(again.source_attempts[0].retrieval.comparison, "same_bytes")
+        self.assertEqual(again, self.assemble([result()]))
+
     def test_changed_bytes_withdraw_declared_source_and_create_candidate(self):
         bundle = self.assemble([result(content=CHANGED)])
         self.assertEqual(bundle.source_attempts[0].retrieval.comparison, "different_bytes")

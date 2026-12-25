@@ -595,7 +595,11 @@ class _Assembly:
             retained = failure is None
             candidate = None
             if retained:
-                candidate = m.LegalSource(id=_derived_id("retrieved", f"{target.id}:{digest}"), revision=0,
+                candidate_id = _derived_id("retrieved", f"{target.id}:{digest}")
+                while candidate_id in self.sources:
+                    # An earlier run's candidate, since selected as a source under the identifier it had there.
+                    candidate_id = _derived_id("retrieved", candidate_id)
+                candidate = m.LegalSource(id=candidate_id, revision=0,
                     type=target.intended_type, publisher=target.publisher, identifier=target.intended_identifier,
                     url=result.final_url, language=target.language, jurisdiction=target.jurisdiction,
                     retrieved_at=result.ended_at, content_digest=digest, provisions=[], related_source_ids=[],
