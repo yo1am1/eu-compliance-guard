@@ -65,8 +65,8 @@ def is_test_file(path: str) -> bool:
 
 
 def _rank(path: str) -> int:
-    """What a reader should see first: the project's code and settings, then its prose, then its tests."""
-    return 2 if is_test_file(path) else 1 if path.endswith((".md", ".txt")) else 0
+    """What a reader should see first: the project's code, then its prose and data files, then its tests."""
+    return 2 if is_test_file(path) else 1 if path.endswith((".md", ".txt", ".json")) else 0
 
 # Concept -> terms that suggest it in code. Observable concepts describe technical behaviour.
 CONCEPTS = {
@@ -76,14 +76,14 @@ CONCEPTS = {
                          "diagnosis", "biometric", "heart", "pregnancy", "religion", "ethnicity", "sexual", "disability"}),
     "children": ("Age and children", {"age", "birth", "dob", "minor", "child", "children", "parental", "kid", "teen"}),
     "tracking": ("Cookies and tracking", {"cookie", "cookies", "localstorage", "sessionstorage", "analytics", "tracking",
-                 "tracker", "pixel", "gtag", "ga", "segment", "mixpanel", "amplitude", "hotjar", "fingerprint"}),
+                 "tracker", "pixel", "gtag", "ga", "segment", "mixpanel", "amplitude", "hotjar", "fingerprint", "posthog", "matomo", "sendbeacon"}),
     "consent": ("Consent capture", {"consent", "opt", "optin", "checkbox", "banner", "cmp", "agree", "accept"}),
     "marketing": ("Marketing communications", {"newsletter", "marketing", "campaign", "unsubscribe", "mailchimp",
                   "sendgrid", "promo", "promotion"}),
     "ai": ("AI and model calls", {"llm", "openai", "anthropic", "gpt", "claude", "completion", "complete", "prompt",
            "embedding", "model", "chatbot", "inference"}),
     "third_party": ("Third parties and transfers", {"api", "requests", "fetch", "axios", "webhook", "stripe", "twilio",
-                    "reqwest", "ureq",
+                    "reqwest", "ureq", "httpx", "aiohttp", "urlopen", "boto3",
                     "s3", "bucket", "upload", "vendor", "processor", "endpoint"}),
     "retention": ("Retention and deletion", {"delete", "deletion", "purge", "ttl", "expire", "expiry", "retention",
                   "retain", "days", "max", "remove"}),
@@ -93,6 +93,28 @@ CONCEPTS = {
                  "secret", "tls", "auth", "session", "mfa"}),
     "accessibility": ("Accessibility", {"aria", "alt", "tabindex", "role", "label", "contrast", "a11y"}),
 }
+# Terms specific enough to flag a line on their own; other concept terms need a second one.
+STRONG = {"health", "medical", "diagnosis", "biometric", "pregnancy", "religion", "ethnicity", "sexual", "disability",
+          "bmi", "minor", "parental", "child", "children", "consent", "cookie", "cookies", "llm", "openai", "anthropic",
+          "gpt", "newsletter", "unsubscribe", "subscription", "cancellation", "refund", "withdrawal", "retention",
+          "geolocation", "fingerprint", "analytics", "tracking", "gtag", "mixpanel", "hotjar", "aria", "dob",
+          "phone", "surname", "birthday", "localstorage", "sessionstorage", "posthog", "matomo", "sendbeacon",
+          "mailchimp", "sendgrid", "stripe", "twilio", "a11y",
+          # HTTP clients with an unambiguous name, unlike Python's "requests" (see `graph.HTTP_MODULES`).
+          "reqwest", "ureq", "axios", "httpx", "aiohttp", "urlopen", "boto3"}
+# Words that are health data only about a person: alone they are layout ("font-weight", "height").
+NEEDS_PERSON = {"weight", "height", "heart"}
+# Children of a tree, a process or a version number ("minor") far outnumber young people in code, so
+# these words count only beside one that is about a person.
+YOUNG = {"child", "children", "minor", "kid"}
+YOUNG_PERSON = {"age", "birth", "birthday", "dob", "parental", "parents", "guardian", "teen", "account", "accounts",
+                "profile", "consent", "privacy", "personal", "safety", "under", "years", "registration",
+                "signup", "school", "adult", "adults", "users"}
+# A term beside one of these words means something else: a health check, a parcel's tracking number.
+MEANS_ELSE = {"health": {"check", "checks", "healthcheck", "probe", "probes", "liveness", "readiness"},
+              "tracking": {"number", "numbers", "issue", "issues", "shipment", "parcel"}}
+# Names that splitting would take apart: `localStorage` is also kept whole, as "localstorage".
+WHOLE_NAMES = {"localstorage", "sessionstorage", "sendbeacon", "openai", "a11y", "boto3", "s3"}
 CONCEPT_TERMS = frozenset(term for _, terms in CONCEPTS.values() for term in terms)
 # Organisational facts are owner decisions or legal positions; code can never show them.
 # Words naming organisational or legal judgements that code cannot show (whole words, any case).
@@ -143,13 +165,16 @@ _RUNS = _Runs()
 
 def _words(text: str) -> list[str]:
     """`_split`, faster: most runs of letters or digits are one word ("return", "Path", "HTTP", "42"),
-    which str methods tell without a character loop; only mixed runs are split by hand."""
+    which str methods tell without a character loop; only mixed runs are split by hand, and those in
+    WHOLE_NAMES are kept beside their parts."""
     words = []
     for run in text.translate(_RUNS).split():
         if run.isdecimal() or (run.isalpha() and (run.isupper() or run[1:].islower())):
             words.append(run)
         else:
             words += _split(run)
+            if run.lower() in WHOLE_NAMES:
+                words.append(run)
     return words
 
 
@@ -337,6 +362,30 @@ def concepts_of(terms) -> list[str]:
     return [key for key, (_, vocabulary) in CONCEPTS.items() if vocabulary & set(terms)]
 
 
+def concepts_in(line: str) -> list[str]:
+    """Concepts a line touches: a strong term, or two terms of one concept. Next to personal data,
+    one special-category term ("weight", "height") or a web address (sending it to a third party)
+    is enough: `{"email": user.email, "weight": user.weight_kg}` posted to "https://ads.example"."""
+    return term_concepts(set(tokens(line)))
+
+
+def term_concepts(terms: set[str]) -> list[str]:
+    """`concepts_in` for text already split into terms, so a caller can tokenize a file once."""
+    if terms.isdisjoint(CONCEPT_TERMS):
+        return []
+    telling = terms - NEEDS_PERSON - {term for term, others in MEANS_ELSE.items() if term in terms and terms & others}
+    if not terms & YOUNG_PERSON:
+        telling -= YOUNG
+    found = {key for key, (_, vocabulary) in CONCEPTS.items()
+             if (hits := vocabulary & telling) and (len(hits) >= 2 or hits & STRONG)}
+    if "personal_data" in found:
+        if CONCEPTS["special_category"][1] & terms:
+            found.add("special_category")
+        if terms & {"http", "https"}:
+            found.add("third_party")
+    return [key for key in CONCEPTS if key in found]
+
+
 def search(index: Index, query: list[str], top: int = 3, k1: float = 1.2, b: float = 0.75) -> list[dict]:
     weights = expand(query)
     count, average = len(index.lines), index.average_length
@@ -467,9 +516,13 @@ def ground(path: str | os.PathLike, top: int = 3) -> dict:
                            else "ask the owner; code cannot show this" if not observable
                            else "no code evidence found; ask the owner")})
     undeclared, accounted = [], covered | cited
-    for key, (label, vocabulary) in CONCEPTS.items():
-        hits = [line for line in index.lines if len(vocabulary & line.terms.keys()) >= 2
-                and f"{line.path}:{line.number}" not in accounted]
+    touching: dict[str, list[Line]] = {}
+    for line in index.lines:
+        for key in term_concepts(set(line.terms)):  # pr-check's rule, so both name the same lines
+            touching.setdefault(key, []).append(line)
+    for key, (label, _) in CONCEPTS.items():
+        hits = sorted((line for line in touching.get(key, ()) if f"{line.path}:{line.number}" not in accounted),
+                      key=lambda line: _rank(line.path))
         if hits:
             undeclared.append({"concept": key, "label": label, "count": len(hits),
                                "examples": [f"{line.path}:{line.number}  {line.text}" for line in hits[:3]]})
@@ -493,7 +546,7 @@ def format_ground(report: dict) -> str:
     lines = [f"indexed {report['files']} files under the files root ({report['skipped']} skipped)"]
     if report["full"]:
         lines.append(f"The project is over the reading limits ({MAX_FILES} files, {MAX_TOTAL_BYTES // 1024 ** 2} MB), so part "
-                     "of it was not searched: code is read first, then documents, then tests.")
+                     "of it was not searched: code is read first, then documents and data, then tests.")
     for fact in report["facts"]:
         stale = ", pinned evidence changed or missing" if fact["stale"] else ""
         lines.append(f"\nfact {fact['fact']} ({fact['basis']}{stale}): {fact['key']}")

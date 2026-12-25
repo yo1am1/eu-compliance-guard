@@ -104,6 +104,24 @@ class PRCheckTests(unittest.TestCase):
         self.assertEqual(len(concepts["special_category"]), 1)  # layout words alone are not health data
         self.assertEqual(p.concepts_in("font-weight: 700; height: 10px"), [])
 
+    def test_obvious_services_and_names_are_touchpoints_on_their_own(self):
+        for line, concept in (('localStorage.setItem("visitor", id)', "tracking"), ('sessionStorage["seen"] = 1', "tracking"),
+                              ('navigator.sendBeacon("/collect", body)', "tracking"), ('posthog.capture("signup")', "tracking"),
+                              ("client = OpenAI()", "ai"), ("axios.post(url, body)", "third_party"),
+                              ("stripe.Charge.create(amount=5)", "third_party"), ("httpx.post(url)", "third_party"),
+                              ('boto3.client("ses")', "third_party"), ("mailchimp.lists.add(member)", "marketing"),
+                              ("const phone = req.body.phone", "personal_data"), ("check: a11y", "accessibility")):
+            self.assertIn(concept, p.concepts_in(line), line)
+
+    def test_a_word_with_a_common_technical_meaning_needs_a_person_beside_it(self):
+        for line in ("{children}", "Children.map(children, child => child)", "major, minor = version", "child.kill()",
+                     "def health_check(): pass", "livenessProbe: /health", 'tracking_number = "1Z"', "Closes the tracking issue"):
+            self.assertEqual(p.concepts_in(line), [], line)
+        for line, concept in (("Children under 16 need parental consent", "children"), ("child_account = True", "children"),
+                              ("minor users cannot buy", "children"), ("health_data = row", "special_category"),
+                              ("start tracking visitors", "tracking")):
+            self.assertIn(concept, p.concepts_in(line), line)
+
     def test_plain_text_says_when_no_declarations_were_read(self):
         text = p.format_text(p.pr_check(DIFF))
         self.assertNotIn("not mentioned in declarations", text)

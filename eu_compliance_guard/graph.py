@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import builtins
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 import functools
 import hashlib
@@ -18,7 +19,7 @@ import json
 from pathlib import Path
 import warnings
 
-from . import grounding, models as m, prcheck
+from . import grounding, models as m
 
 MAX_AMBIGUOUS = 5
 DATA = ("personal_data", "special_category", "children")
@@ -45,11 +46,23 @@ def _module(path: str) -> str:
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-def _concepts(lines: list[set[str]], extra: str = "") -> list[str]:
-    """pr-check's rule on a run of lines, given as each line's terms: a strong term counts alone,
-    otherwise two of a concept's terms must appear. A term never spans lines, so a file is
-    tokenized once and each definition only joins the terms of its lines."""
-    return prcheck.term_concepts(set(grounding.tokens(extra)).union(*lines))
+# Modules whose name alone does not show a request (`requests` is also a list of them), but whose import does.
+HTTP_MODULES = ("requests", "urllib3", "pycurl", "http.client", "urllib.request")
+
+
+def _line_concepts(text: str) -> list[list[str]]:
+    """What each line touches, by pr-check's rule, so each definition only joins its own lines."""
+    return [grounding.concepts_in(line) for line in grounding._lines(text)]
+
+
+def _concepts(lines: list[list[str]], modules: Iterable[str] = ()) -> list[str]:
+    """The concepts of a run of lines, and of the outside packages or crates used in it (by name:
+    `openai`, `async_openai`). Two weak terms count only on one line: `model` and `complete` at both
+    ends of a class are not AI."""
+    found = set().union(*lines, *(grounding.concepts_in(name.partition(".")[0]) for name in modules))
+    if any(f"{name}.".startswith(f"{module}.") for name in modules for module in HTTP_MODULES):
+        found.add("third_party")
+    return [key for key in grounding.CONCEPTS if key in found]
 
 
 # Kinds of data, recognised from identifiers and short string keys only (never comments or
@@ -67,7 +80,8 @@ DATA_PHRASES = {
                       ("latitude",), ("longitude",), ("passport",), ("ssn",), ("national", "id"), ("iban",),
                       ("credit", "card"), ("card", "number"), ("social", "security")),
     "special_category": (("health", "data"), ("health", "record"), ("health", "records"), ("health", "condition"),
-                         ("health", "conditions"), ("health", "information"), ("health", "status", "of"), ("medical",), ("diagnosis",), ("biometric",), ("biometrics",), ("pregnancy",),
+                         ("health", "conditions"), ("health", "information"), ("health", "status", "of"),
+                         ("medical",), ("diagnosis",), ("biometric",), ("biometrics",), ("pregnancy",),
                          ("religion",), ("religious",), ("ethnicity",), ("ethnic",), ("sexual",), ("disability",),
                          ("bmi",), ("heart", "rate"), ("blood", "pressure"), ("weight", "kg"), ("weight", "lbs"),
                          ("body", "weight"), ("allergy",), ("allergies",), ("medication",)),
@@ -75,6 +89,11 @@ DATA_PHRASES = {
                  ("under", "16"), ("age", "verification"), ("age", "gate"), ("age", "check"), ("child", "account"),
                  ("child", "profile"), ("child", "user"), ("kids", "mode")),
 }
+# The same phrases by their first word, so an identifier is compared only with those it can hold.
+_PHRASES: dict[str, list[tuple[tuple[str, ...], str]]] = {}
+for _kind, _phrases in DATA_PHRASES.items():
+    for _phrase in _phrases:
+        _PHRASES.setdefault(_phrase[0], []).append((_phrase, _kind))
 MAX_KEY = 40  # a string constant this short without spaces reads as a key, not prose
 
 
@@ -82,9 +101,8 @@ MAX_KEY = 40  # a string constant this short without spaces reads as a key, not 
 def _identifier_data(identifier: str) -> frozenset[str]:
     """The kinds of data one identifier names; cached, since identifiers repeat across a project."""
     words = [word.lower() for word in grounding._words(identifier)]
-    return frozenset(kind for kind, phrases in DATA_PHRASES.items()
-                     if any(tuple(words[at:at + len(phrase)]) == phrase
-                            for phrase in phrases for at in range(len(words) - len(phrase) + 1)))
+    return frozenset(kind for at, word in enumerate(words) for phrase, kind in _PHRASES.get(word, ())
+                     if tuple(words[at:at + len(phrase)]) == phrase)
 
 
 def _data(identifiers: set[str]) -> list[str]:
@@ -123,8 +141,7 @@ class _FileVisitor(ast.NodeVisitor):
     def __init__(self, path: str, text: str):
         self.path = path
         # Split once, at the line ends the parser counts (\n, \r\n, \r): a form feed stays inside its line.
-        self.terms = [set(grounding.tokens(line))
-                      for line in grounding._lines(text.replace("\r\n", "\n").replace("\r", "\n"))]
+        self.lines = _line_concepts(text.replace("\r\n", "\n").replace("\r", "\n"))
         self.scope = [(node_id(path), "")]
         # Names, attributes, parameters, keyword names and short string keys, per open definition:
         # gathered in the one walk of the file, so nested definitions are not walked again.
@@ -148,8 +165,9 @@ class _FileVisitor(ast.NodeVisitor):
         self.scope.pop()
         found = self.identifiers.pop()
         self.identifiers[-1] |= found  # a definition's identifiers include those of the ones inside it
+        used = {module for local, module, level in self.aliases if not level and local in found}
         self.definitions[slot] = (identity, kind, qualname, node.lineno, node.end_lineno or node.lineno,
-                                  _concepts(self.terms[node.lineno - 1:node.end_lineno or node.lineno]), _data(found), parent)
+                                  _concepts(self.lines[node.lineno - 1:node.end_lineno or node.lineno], used), _data(found), parent)
 
     def visit_ClassDef(self, node):
         prefix = self.scope[-1][1]
@@ -368,7 +386,7 @@ def _rust_graph(files) -> tuple[dict, set, int, int, list]:
         return by_module.get((crate, module)), rest
 
     for path, (result, text) in sorted(read.items()):
-        lines = [set(grounding.tokens(line)) for line in grounding._lines(text)]  # at \n only, as the tokenizer counts
+        lines = _line_concepts(text)  # split at \n only, as the tokenizer counts
         file_id = node_id(path)
         nodes[file_id] = m.GraphNode(id=file_id, kind="file", path=path, name=path, line=1,
                                      end_line=max(1, len(lines)), concepts=_concepts(lines), data=[])
@@ -398,10 +416,10 @@ def _rust_graph(files) -> tuple[dict, set, int, int, list]:
         for item in result["items"]:
             identity = node_id(path, item["qualname"])
             words = rg.item_words(tokens, item)
-            crates = sorted({external[path][word] for word in words if word in external[path]})
+            crates = {external[path][word] for word in words if word in external[path]}
             nodes[identity] = m.GraphNode(id=identity, kind=item["kind"], path=path, name=item["qualname"],
                                           line=item["line"], end_line=max(item["line"], item["end_line"]),
-                                          concepts=_concepts(lines[item["line"] - 1:item["end_line"]], " ".join(crates)),
+                                          concepts=_concepts(lines[item["line"] - 1:item["end_line"]], crates),
                                           data=_data(set(words)))
             items_of[path][item["qualname"]] = identity
             by_name.setdefault(item["qualname"].rsplit(".", 1)[-1], []).append(identity)
@@ -496,7 +514,7 @@ def build_graph(root: Path, exclude: frozenset[str] = frozenset(),
             skipped += 1
             continue
         nodes[node_id(path)] = m.GraphNode(id=node_id(path), kind="file", path=path, name=path, line=1,
-                                           end_line=max(1, len(visitor.terms)), concepts=_concepts(visitor.terms), data=[])
+                                           end_line=max(1, len(visitor.lines)), concepts=_concepts(visitor.lines), data=[])
         for identity, kind, qualname, line, end, concepts, data, parent in visitor.definitions:
             nodes[identity] = m.GraphNode(id=identity, kind=kind, path=path, name=qualname, line=line, end_line=end,
                                           concepts=concepts, data=data)

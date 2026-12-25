@@ -216,6 +216,16 @@ class GroundingTests(unittest.TestCase):
         self.assertEqual(set(index.digests), set(CODE))
         self.assertEqual(index.digests["app/web.py"], m.content_digest((self.project / "app/web.py").read_bytes()))
 
+    def test_uncovered_touchpoints_follow_the_pull_request_rule_with_code_first(self):
+        for path, text in (("CHANGELOG.md", "Added mixpanel\n"), ("app/page.ts", "mixpanel.track('view')\n{children}\n"),
+                           ("app/page.spec.ts", "mixpanel.track('view')\n"), ("zoo.py", "mixpanel.track('view')\n")):
+            (self.project / path).write_text(text)
+        concepts = {item["concept"]: item for item in g.ground(self.declarations)["undeclared"]}
+        self.assertNotIn("children", concepts)
+        self.assertEqual([example.partition("  ")[0] for example in concepts["tracking"]["examples"]],
+                         ["zoo.py:1", "app/page.ts:1", "CHANGELOG.md:1"])
+        self.assertEqual(concepts["tracking"]["count"], 4)
+
     def test_a_project_is_read_once_per_ground(self):
         with mock.patch.object(g, "read_project", wraps=g.read_project) as read:
             g.ground(self.declarations)

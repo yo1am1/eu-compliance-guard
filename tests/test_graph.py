@@ -331,6 +331,21 @@ class GraphTests(unittest.TestCase):
                                    "def mid(x):\n    import b\n    b.relay(x)\n")
         self.assertEqual([g.describe_flow(flow) for flow in g.flows(g.build_graph(root))], [route.format(3, 7)])
 
+    def test_a_definition_touches_what_its_lines_and_its_imports_show(self):
+        source = ("import requests as http\nfrom urllib import parse, request\nimport anthropic\nfrom shop.api.models import Bucket\n\n"
+                  "def send(url, email):\n    http.post(url, json={'to': email})\n\n"
+                  "def fetch(url):\n    return request.Request(url)\n\n"
+                  "def ask(text):\n    return anthropic.Client().create(text)\n\n"
+                  "def quote(url):\n    return parse.quote(url)\n\n"
+                  "def limit(email):\n    return Bucket(email)\n\n"
+                  "class Order:\n    model = 1\n\n    def done(self, requests):\n        self.complete = requests\n")
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "a.py").write_text(source)
+            concepts = {node.name: node.concepts for node in g.build_graph(Path(folder)).nodes}
+        self.assertEqual({name: concepts[name] for name in ("send", "fetch", "ask", "quote", "limit", "Order", "Order.done")},
+                         {"send": ["third_party"], "fetch": ["third_party"], "ask": ["ai"], "quote": [], "limit": [],
+                          "Order": [], "Order.done": []})
+
     def test_a_byte_order_mark_parses_and_the_projects_warnings_stay_quiet(self):
         with tempfile.TemporaryDirectory() as folder, warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")

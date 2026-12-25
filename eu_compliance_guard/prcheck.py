@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from . import files, models as m
 from .errors import CodedError
-from .grounding import CONCEPTS, is_project_file, printable, tokens
+from .grounding import CONCEPTS, STRONG, concepts_in, is_project_file, printable, tokens
 
 # Lets a workflow find and update its own comment, never another bot's.
 MARKER = "<!-- eu-compliance-guard-pr-check -->"
@@ -23,14 +23,6 @@ FAMILIES = {
     "subscription": ["consumer", "service_disclosures"], "security": ["gdpr", "cybersecurity"],
     "accessibility": ["accessibility"],
 }
-# Terms specific enough to flag a line on their own; other concept terms need a second one.
-STRONG = {"health", "medical", "diagnosis", "biometric", "pregnancy", "religion", "ethnicity", "sexual", "disability",
-          "bmi", "minor", "parental", "child", "children", "consent", "cookie", "cookies", "llm", "openai", "anthropic",
-          "gpt", "newsletter", "unsubscribe", "subscription", "cancellation", "refund", "withdrawal", "retention",
-          "geolocation", "fingerprint", "analytics", "tracking", "gtag", "mixpanel", "hotjar", "aria", "a11y", "dob",
-          "reqwest", "ureq"}  # Rust HTTP client crates: unambiguous names, unlike Python's "requests"
-# Words that are health data only about a person: alone they are layout ("font-weight", "height").
-NEEDS_PERSON = {"weight", "height", "heart"}
 GIT_PREFIXES = ("a/", "b/", "c/", "i/", "w/", "o/", "1/", "2/")  # git's default, mnemonic and --no-index prefixes
 
 
@@ -276,25 +268,6 @@ def parse_diff(text: str) -> tuple[dict[str, list[tuple[int, str]]], set[str], i
         raise PRCheckError("invalid-input")
     touched = {path for item in files for path in (item.old, item.new) if path}
     return added, touched, len({item.new or item.old or item.key for item in files})
-
-
-def concepts_in(line: str) -> list[str]:
-    """Concepts a line touches: a strong term, or two terms of one concept. Next to personal data,
-    one special-category term ("weight", "height") or a web address (sending it to a third party)
-    is enough: `{"email": user.email, "weight": user.weight_kg}` posted to "https://ads.example"."""
-    return term_concepts(set(tokens(line)))
-
-
-def term_concepts(terms: set[str]) -> list[str]:
-    """`concepts_in` for text already split into terms, so a caller can tokenize a file once."""
-    found = {key for key, (_, vocabulary) in CONCEPTS.items()
-             if (hits := vocabulary & terms - NEEDS_PERSON) and (len(hits) >= 2 or hits & STRONG)}
-    if "personal_data" in found:
-        if CONCEPTS["special_category"][1] & terms:
-            found.add("special_category")
-        if terms & {"http", "https"}:
-            found.add("third_party")
-    return [key for key in CONCEPTS if key in found]
 
 
 def _code(text: str) -> str:
