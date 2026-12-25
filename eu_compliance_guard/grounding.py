@@ -64,7 +64,7 @@ def is_test_file(path: str) -> bool:
             or ".test." in name or ".spec." in name or name.rpartition(".")[0].endswith(("_test", "_spec")))
 
 
-def _rank(path: str) -> int:
+def reading_rank(path: str) -> int:
     """What a reader should see first: the project's code, then its prose and data files, then its tests."""
     return 2 if is_test_file(path) else 1 if path.endswith((".md", ".txt", ".json")) else 0
 
@@ -284,7 +284,7 @@ def read_project(root: Path, exclude: frozenset[str] = frozenset()) -> tuple[lis
                 continue
             found.append((relative, path))
     files, total = [], 0
-    for position in sorted(range(len(found)), key=lambda at: (_rank(found[at][0]), at)):
+    for position in sorted(range(len(found)), key=lambda at: (reading_rank(found[at][0]), at)):
         relative, path = found[position]
         if len(files) >= MAX_FILES or total >= MAX_TOTAL_BYTES:
             skipped += 1
@@ -522,7 +522,7 @@ def ground(path: str | os.PathLike, top: int = 3) -> dict:
             touching.setdefault(key, []).append(line)
     for key, (label, _) in CONCEPTS.items():
         hits = sorted((line for line in touching.get(key, ()) if f"{line.path}:{line.number}" not in accounted),
-                      key=lambda line: _rank(line.path))
+                      key=lambda line: reading_rank(line.path))
         if hits:
             undeclared.append({"concept": key, "label": label, "count": len(hits),
                                "examples": [f"{line.path}:{line.number}  {line.text}" for line in hits[:3]]})

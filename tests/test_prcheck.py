@@ -76,6 +76,12 @@ class PRCheckTests(unittest.TestCase):
             self.assertIn("2 changed file(s) with added lines were not screened", text)
         self.assertNotIn("not screened", p.format_text(p.pr_check("")))
 
+    def test_examples_show_code_before_documents_and_tests(self):
+        paths = ("CHANGELOG.md", "app/tests/test_view.py", "app/view.py")
+        [concept] = p.pr_check("".join(f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+consent\n" for path in paths))["touchpoints"]
+        self.assertEqual([example.partition(":")[0] for example in concept["examples"]],
+                         ["app/view.py", "CHANGELOG.md", "app/tests/test_view.py"])
+
     def test_control_characters_in_a_diff_never_reach_the_terminal(self):
         text = p.format_text(p.pr_check("--- /dev/null\n+++ \"b/a\\033[2J.py\"\n@@ -0,0 +1 @@\n+consent \x1b]0;title\x07\n"))
         self.assertIn("a [2J.py:1", text)

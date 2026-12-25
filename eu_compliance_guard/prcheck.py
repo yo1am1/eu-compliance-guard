@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from . import files, models as m
 from .errors import CodedError
-from .grounding import CONCEPTS, STRONG, concepts_in, is_project_file, printable, tokens
+from .grounding import CONCEPTS, STRONG, concepts_in, is_project_file, printable, reading_rank, tokens
 
 # Lets a workflow find and update its own comment, never another bot's.
 MARKER = "<!-- eu-compliance-guard-pr-check -->"
@@ -327,7 +327,7 @@ def pr_check(diff: str, declared: m.RevalidationInput | None = None, project_gra
     added, touched, files = parse_diff(diff)
     found: dict[str, list[str]] = {}
     not_screened = 0
-    for path, lines in sorted(added.items()):
+    for path, lines in sorted(added.items(), key=lambda item: (reading_rank(item[0]), item[0])):
         if not is_project_file(path):  # the files ground reads too, so both see the same project
             not_screened += 1
             continue
