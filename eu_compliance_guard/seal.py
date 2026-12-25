@@ -78,13 +78,18 @@ def seal(declarations: str | os.PathLike, run_dir: str | os.PathLike, key: str |
     if run_id is None:
         raise SealError("incomplete-run")
     path = declarations.parent / LOG_NAME
+    with files.locked(path):
+        return _append(path, bundle.project_id, run_id, marker, key, principal)
+
+
+def _append(path: Path, project_id: str, run_id: str, marker: str, key: str | None, principal: str | None) -> dict:
     entries = _read(path)
     for entry, _ in entries:
         if entry.run_id == run_id:
             if entry.marker != marker:
                 raise SealError("seal-conflict")  # this run id is already sealed with other contents
             return {"path": str(path), "run_id": run_id, "seq": entry.seq, "already": True, "signed": entry.signature is not None}
-    record = {"schema_version": 1, "seq": len(entries) + 1, "project_id": bundle.project_id, "run_id": run_id,
+    record = {"schema_version": 1, "seq": len(entries) + 1, "project_id": project_id, "run_id": run_id,
               "marker": marker, "previous": _digest(entries[-1][1]) if entries else None,
               "principal": None, "signature": None}
     if key is not None:

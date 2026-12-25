@@ -529,8 +529,12 @@ def _import(args) -> int:
 
 
 def _accept(args) -> int:
-    from . import mapping
-    result = _try(lambda: mapping.accept(args.input, args.mapping), "accept-failed", "accept failed",
+    from . import files, mapping
+
+    def work():
+        with files.locked(args.input):
+            return mapping.accept(args.input, args.mapping)
+    result = _try(work, "accept-failed", "accept failed",
                   _ERROR_CODES | {"bad-mapping", "unknown-id"})
     _show(args.json, result, mapping.format_result)
     return 0
@@ -562,7 +566,7 @@ def _graph(args) -> int:
 
 
 def _ground(args) -> int:
-    from . import grounding
+    from . import files, grounding
     pins = []
 
     def work():
@@ -573,11 +577,12 @@ def _ground(args) -> int:
             if not separator:
                 raise grounding.GroundingError("bad-location")
             pins.append((fact, location))
-        # Check every pin before writing any, so a refused one leaves the declarations unchanged.
-        for fact, location in pins:
-            grounding.apply(args.input, fact, location, write=False)
-        for fact, location in pins:
-            grounding.apply(args.input, fact, location)
+        with files.locked(args.input):
+            # Check every pin before writing any, so a refused one leaves the declarations unchanged.
+            for fact, location in pins:
+                grounding.apply(args.input, fact, location, write=False)
+            for fact, location in pins:
+                grounding.apply(args.input, fact, location)
     report = _try(work, "ground-failed", "grounding failed")
     if not pins:
         _show(args.json, report, grounding.format_ground)

@@ -134,6 +134,11 @@ def import_pack(declarations: str | os.PathLike, path: str | os.PathLike, allowe
     if checked is None and not unsigned:
         raise PackError("unsigned-pack")  # an unverified pack is imported only when asked for explicitly
     target = Path(declarations)
+    with files.locked(target):
+        return _import_into(target, pack, checked, write)
+
+
+def _import_into(target: Path, pack: m.ObligationPack, checked: dict | None, write: bool) -> dict:
     declared = r.load_input(target)
     data = json.loads(m.canonical_json(declared))
     added = {"source_targets": [], "obligations": []}
