@@ -1,13 +1,13 @@
 [project]
 name = "eu-compliance-guard"
 version = "2.6.1"
-description = "Read-only EU requirements-to-law revalidation CLI and Claude Code plugin"
+description = "Traceable EU and UK legal review for software projects: requirements, law text, code evidence and reviewers' decisions. Never a compliance verdict"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "licenses/*"]
 authors = [{ name = "Yehor Trepalin" }]
-keywords = ["eu-law", "gdpr", "eprivacy", "ai-act", "compliance", "legal-review", "claude-code", "mcp"]
+keywords = ["eu-law", "gdpr", "eprivacy", "ai-act", "compliance", "cyber-resilience-act", "legal-review", "traceability", "claude-code", "mcp"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -16,12 +16,15 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Software Development :: Quality Assurance",
 ]
 dependencies = [
-    "pydantic==2.14.1",
+    "pydantic==2.14.4",
 ]
 
 [project.optional-dependencies]
@@ -34,6 +37,7 @@ Documentation = "https://github.com/yo1am1/eu-compliance-guard/blob/main/docs/cl
 Repository = "https://github.com/yo1am1/eu-compliance-guard"
 Issues = "https://github.com/yo1am1/eu-compliance-guard/issues"
 Changelog = "https://github.com/yo1am1/eu-compliance-guard/blob/main/CHANGELOG.md"
+Security = "https://github.com/yo1am1/eu-compliance-guard/security/policy"
 
 [project.scripts]
 eu-compliance-guard = "eu_compliance_guard.__main__:main"
@@ -44,31 +48,41 @@ eu-compliance-guard = "eu_compliance_guard.__main__:main"
 exclude-newer = "14 days"
 
 [build-system]
-requires = ["hatchling==1.32.4"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["eu_compliance_guard"]
 
 [tool.hatch.build.targets.sdist]
+# Everything the tests and the documentation links need, so `make check` passes from the archive.
 include = [
     "/README.md",
-    "/eu_compliance_guard",
-    "/fixtures",
-    "/tests",
-    "/.claude-plugin",
-    "/skills",
-    "/hooks",
-    "/types",
-    "/licenses",
+    "/CHANGELOG.md",
+    "/CITATION.cff",
+    "/CODE_OF_CONDUCT.md",
+    "/CONTRIBUTING.md",
+    "/LICENSE",
+    "/NOTICE",
+    "/SECURITY.md",
+    "/THIRD_PARTY_NOTICES.md",
+    "/AGENTS.md",
+    "/Makefile",
     "/pyproject.toml",
     "/uv.lock",
-    "/LICENSE",
-    "/THIRD_PARTY_NOTICES.md",
-    "/Makefile",
-    "/CHANGELOG.md",
-    "/NOTICE",
-    "/docs/cli.md",
-    "/docs/plugin.md",
+    "/.claude-plugin",
+    "/docs",
+    "/eu_compliance_guard",
+    "/examples",
+    "/fixtures",
+    "/hooks",
+    "/licenses",
+    "/memory-bank",
+    "/scripts",
+    "/skills",
+    "/specs",
+    "/specs_v2",
+    "/tests",
+    "/types",
 ]
 exclude = ["**/__pycache__", "**/*.pyc"]

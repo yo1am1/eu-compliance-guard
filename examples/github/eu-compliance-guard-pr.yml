@@ -2,22 +2,27 @@
 # Screens each pull request's diff for EU legal touchpoints and keeps one comment updated.
 # Keyword screening against your declarations, not a compliance verdict. No network use
 # beyond installing the tool; nothing from the diff leaves the runner except the comment.
-# The tool is pinned to a commit; for a stricter supply chain, pin the actions to SHAs too.
+# The tool and the actions are pinned to commits; Dependabot can keep the actions current.
 name: EU Compliance Guard PR check
 on:
   pull_request:
 permissions:
   contents: read
   pull-requests: write
+concurrency:
+  # One run per pull request, so two runs never write the comment at the same time.
+  group: eu-compliance-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   touchpoints:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Screen the diff
         id: screen
         env:

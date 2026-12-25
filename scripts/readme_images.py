@@ -84,7 +84,7 @@ class Demo:
     """The FitBox project in a temporary folder, with the real CLI run on it."""
 
     def __init__(self):
-        self.work = Path(tempfile.mkdtemp(prefix="fitbox-"))
+        self.work = Path(tempfile.mkdtemp(prefix="fitbox-")).resolve()  # macOS: $TMPDIR is behind a symlink
         os.chmod(self.work, 0o700)
         (self.work / "state").mkdir(mode=0o700)
         self.project = demo_project.copy_project(self.work / "fitbox")

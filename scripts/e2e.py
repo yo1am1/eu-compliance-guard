@@ -18,7 +18,7 @@ import tempfile
 import demo_project
 
 REPO = Path(__file__).resolve().parents[1]
-WORK = Path(tempfile.mkdtemp(prefix="eucg-e2e-"))
+WORK = Path(tempfile.mkdtemp(prefix="eucg-e2e-")).resolve()  # macOS: $TMPDIR is behind a symlink
 PY = sys.executable
 ENV = {**os.environ, "XDG_STATE_HOME": str(WORK / "state"), "XDG_CONFIG_HOME": str(WORK / "config")}
 ENV.pop("EUCG_SEMANTIC", None)
@@ -217,6 +217,32 @@ for name, args in (("ground", ["ground", "--json"]), ("graph", ["graph", "--json
     check(f"deterministic: {name}", run(*args)[1] == run(*args)[1])
 view_a = Path(run("view", "--run", R2)[1].strip()).read_bytes()
 check("deterministic: view", view_a == Path(run("view", "--run", R2)[1].strip()).read_bytes())
+
+# --- the README's command-line quick start, word for word, with its example requirement added where it says so
+readme = (REPO / "README.md").read_text().split("\n## Quick start (command line)\n")[1].split("\n## ")[0]
+blocks = [part.split("\n", 1) for part in readme.split("\n```")[1::2]]
+check("README quick start: install, start, requirement, session", [kind for kind, _ in blocks] == ["sh", "sh", "json", "sh"], blocks)
+_, start, example, session = (body for _, body in blocks)
+SHOP, BIN = WORK / "shop", WORK / "bin"
+SHOP.mkdir()
+BIN.mkdir()
+(BIN / "eu-compliance-guard").write_text(f'#!/bin/sh\nexec "{PY}" -P -m eu_compliance_guard "$@"\n')
+(BIN / "eu-compliance-guard").chmod(0o755)
+
+
+def shell(script):
+    done = subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=SHOP, capture_output=True, text=True, timeout=600,
+                          env={**ENV, "PATH": f"{BIN}:{ENV['PATH']}", "BROWSER": "true"})  # `true` opens nothing
+    return done.returncode, done.stdout, done.stderr
+
+
+expect("README quick start: init and the draft pack", shell(start), has=["added 13 obligation(s)"])
+shop_file = SHOP / ".eu-compliance-guard/declarations.json"
+shop = json.loads(shop_file.read_text())
+shop["requirements"].append(json.loads(example))
+shop_file.write_text(json.dumps(shop, indent=2))
+expect("README quick start: check, accept, run, next, view", shell(session),
+       has=["declarations: valid", "obligation-gdpr-erasure", "1. Retrieve the official text", "run-001.html"])
 
 # --- semantic: off by default
 expect("semantic status says off", run("semantic", "status"), has=["Semantic search: off"], notice=True)

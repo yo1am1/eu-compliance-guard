@@ -12,8 +12,8 @@ FastAPI/Uvicorn `api` extra and the React page were removed in 2.5.0.
 
 | Package | Version | Licence | Source |
 | --- | --- | --- | --- |
-| Pydantic | 2.14.1 | MIT | https://github.com/pydantic/pydantic |
-| pydantic-core | 2.50.1 | MIT | https://github.com/pydantic/pydantic-core |
+| Pydantic | 2.14.4 | MIT | https://github.com/pydantic/pydantic |
+| pydantic-core | 2.50.5 | MIT | https://github.com/pydantic/pydantic-core |
 | annotated-types | 0.8.0 | MIT | https://github.com/annotated-types/annotated-types |
 | typing-extensions | 4.16.0 | PSF-2.0 | https://github.com/python/typing_extensions |
 | typing-inspection | 0.4.4 | MIT | https://github.com/pydantic/typing-inspection |

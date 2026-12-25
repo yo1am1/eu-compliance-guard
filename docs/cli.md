@@ -4,8 +4,10 @@ Every command is read-only toward legal conclusions: none of them decides whethe
 
 ## Install and overview
 
-Install with `uv tool install <path-to-checkout>` or `pip install <path-to-checkout>`. This
-provides the `eu-compliance-guard` command (also `python -m eu_compliance_guard`).
+Install with `uv tool install git+https://github.com/yo1am1/eu-compliance-guard`, or from a
+checkout with `uv tool install <path>` or `pip install <path>`. The package is not on PyPI. This
+provides the `eu-compliance-guard` command (also `python -m eu_compliance_guard`). The
+[README](../README.md#quick-start-command-line) has a first session to follow.
 
 | Command | Purpose |
 | --- | --- |
@@ -459,9 +461,10 @@ Article suggestions (in the report and the `article_search` tool) use word searc
 a requirement, plus a fixed legal vocabulary, against each article. That misses requirements
 written in everyday words. An optional local embedding model can be merged in:
 
-1. Install the extra: `pip install 'eu-compliance-guard[semantic]'`, or run the CLI once with
-   `uv run --extra semantic …` (for the plugin: the hook's CLI command with `--extra semantic`
-   added; repeat after a plugin update).
+1. Install the extra: `uv tool install --force 'eu-compliance-guard[semantic] @
+   git+https://github.com/yo1am1/eu-compliance-guard'` (on one line), or in a checkout run the CLI
+   once with `uv run --extra semantic …` (for the plugin: the hook's CLI command with
+   `--extra semantic` added; repeat after a plugin update).
 2. Turn it on: `EUCG_SEMANTIC=on`, or `"semantic": true` in
    `~/.config/eu-compliance-guard/config.json`.
 3. `semantic setup` downloads BAAI/bge-small-en-v1.5 (MIT, about 67 MB) from huggingface.co into
