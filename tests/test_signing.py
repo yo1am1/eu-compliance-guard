@@ -2,9 +2,11 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -248,6 +250,37 @@ class McpTests(Project):
                          [(None, -32700), (8, None), (None, -32700), (None, -32600), (None, -32600), (7, None)])
         self.assertTrue(mcp_server._too_deep("[" * 65 + "]" * 65))
         self.assertFalse(mcp_server._too_deep("[" * 64 + "]" * 64))
+
+    def test_the_server_process_is_utf8_in_any_locale_and_survives_broken_bytes_and_a_closed_pipe(self):
+        def server(data: bytes, stdout=subprocess.PIPE):
+            return subprocess.run([sys.executable, "-m", "eu_compliance_guard", "mcp", "--input", str(self.input)],
+                                  input=data, stdout=stdout, stderr=subprocess.PIPE, timeout=60, check=False,
+                                  cwd=FIXTURE.parents[1], env={**os.environ, "PYTHONIOENCODING": "ascii:strict"})
+        done = server('{"jsonrpc":"2.0","id":"é","method":"ping"}\n'.encode()
+                      + b'{"jsonrpc":"2.0","id":"\xff","method":"ping"}\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n')
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        self.assertEqual([(item["id"], "error" in item) for item in map(json.loads, done.stdout.splitlines())],
+                         [("é", False), (None, True), (2, False)])
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as closed:
+            done = server(b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n', stdout=closed)
+        self.assertEqual((done.returncode, done.stderr), (2, b"eu-compliance-guard: io-failed: output failed\n"))
+
+    def test_an_unknown_protocol_version_is_answered_with_a_supported_one(self):
+        versions = ["2024-11-05", "2099-01-01", None, ["x"]]
+        answers = self.serve(*({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": version}}
+                               for version in versions))
+        self.assertEqual([item["result"]["protocolVersion"] for item in answers[:4]],
+                         ["2024-11-05", *[mcp_server.PROTOCOL] * 3])
+
+    def test_text_too_long_to_check_is_refused_not_cut(self):
+        text = "x " * (citations.MAX_TEXT // 2) + "Article 99 applies."
+        with self.assertRaises(mcp_server.ToolError):
+            mcp_server.call(str(self.input), "cite_check", {"text": text})
+        long = self.root / "long.md"
+        long.write_text(text)
+        self.assertEqual(cli("cite-check", long, "--input", self.input, "--run", self.run), (2, ""))
 
     def test_tools_read_the_real_project_and_latest_run(self):
         import os

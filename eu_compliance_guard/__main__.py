@@ -354,6 +354,8 @@ def _mcp(args) -> int:
         return serve(args.input)
     except KeyboardInterrupt:
         return 130
+    except OSError as error:  # the client closed the pipe; a tool's own failure is answered, never raised
+        raise _OutputFailed from error
 
 
 def _state_dir(args) -> int:
@@ -482,13 +484,16 @@ def _timeline(args) -> int:
 
 def _cite_check(args) -> int:
     from . import citations
+    from .revalidation import RevalidationError
 
     def work():
         if args.file == "-":
-            text = sys.stdin.read(citations.MAX_TEXT)
+            text = sys.stdin.read(citations.MAX_TEXT + 1)
         else:
             with open(args.file, encoding="utf-8") as handle:
-                text = handle.read(citations.MAX_TEXT)
+                text = handle.read(citations.MAX_TEXT + 1)
+        if len(text) > citations.MAX_TEXT:
+            raise RevalidationError("capacity-exceeded")  # never report on a part as if it were the whole
         bundle, acts = _retained_text(args)
         return citations.check(text, acts, citations.act_names(bundle.declarations.source_targets))
     report = _try(work, "cite-check-failed", "cite-check failed")
