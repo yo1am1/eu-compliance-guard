@@ -29,7 +29,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Optional semantic ranking of article suggestions (a local ONNX model); the core needs only Pydantic.
-semantic = ["fastembed==0.9.1"]
+semantic = ["fastembed==0.10.0"]
 
 [project.urls]
 Homepage = "https://github.com/yo1am1/eu-compliance-guard"
